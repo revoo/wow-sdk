@@ -696,6 +696,7 @@
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
             <div class="min-w-0">
               <h3 class="text-base font-semibold text-[var(--foreground)]">Lab 5 · Live Safety Interlocks Bench</h3>
+              <p><code>send_party(text)</code> attempts one party message after live opt-in and arming. Start with chat closed and an empty or plain-text clipboard. Enter opens chat, Ctrl+V pastes the /p line and Enter submits once. Limit text to one printable line of 180 UTF-8 bytes without a leading slash. True reports input delivery only. Check WoW before retrying. See README for clipboard restoration and the one-shot example.</p>
               <p class="text-xs text-[var(--muted-foreground)]">This offline bench models explicit arming, refusal and release. Focus, capture, stale progress, modifiers and chat faults require another arm.</p>
             </div>
             <button id="lab5-kill-btn" class="btn-tactile px-4 py-2 rounded-md text-xs font-bold tint-error text-[var(--error)] border border-soft-error cursor-pointer shrink-0">🛑 Trigger Ctrl+0 Global Kill</button>

@@ -7,6 +7,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -16,6 +17,7 @@ import numpy as np
 from .actuator import TAP_HOLD_S, FakeActuator, Hotkeys, KeyActuator, _LiveActuator
 from .capture import Frame, WindowCaptureSource, find_forever_window, find_window_by_title, is_foreground
 from .chatlink import PartyMessage
+from .clipboard import _sequence, temporary_text
 from .clock import Clock, ManualClock, SystemClock
 from .interlocks import Interlocks
 from .keys import VK, MoveKeys, parse_hotkey
@@ -61,6 +63,10 @@ class InputResult:
     sent: bool
     reason: str | None
     recorded: bool
+
+
+class _ChatAbort(Exception):
+    pass
 
 
 class WowSDK:
@@ -114,6 +120,7 @@ class WowSDK:
         self._hotkeys: Hotkeys | None = None
         self._interlocks = Interlocks(self.clock, cap_s=cap_s)
         self._dispatch = self._worker.publish_lock
+        self._sending = False
         self._lifecycle = threading.Lock()
         self._stopped = threading.Event()
         self._kill_pending = threading.Event()
@@ -203,7 +210,7 @@ class WowSDK:
     def _kill_healthy(self) -> bool:
         return self._fake is not None or (self._hotkeys is not None and self._hotkeys.healthy("kill"))
 
-    def _blocker(self, *, require_focus: bool = True) -> str | None:
+    def _blocker(self, *, require_focus: bool = True, chat: bool = False) -> str | None:
         if not self._live and self._fake is None:
             return "dry_run"
         actuator = self._actuator
@@ -227,7 +234,7 @@ class WowSDK:
             return (self._worker.fault or "stale_perception") if self._fake is None else "stale_perception"
         if self._fake is None and not self._worker.advanced:
             return "no_progress"
-        if state.chat_edit_open is not False:
+        if state.chat_edit_open is None or (state.chat_edit_open and not chat):
             return "chat_open" if state.chat_edit_open else "chat_unknown"
         if not actuator.hands_off():
             return "modifiers_down"
@@ -270,7 +277,7 @@ class WowSDK:
                 if not self.armed:
                     continue
                 try:
-                    reason = self._blocker()
+                    reason = self._blocker(chat=self._sending)
                 except Exception:
                     self._last_error = "safety_check_failed"
                     reason = "safety_check_failed"
@@ -359,13 +366,15 @@ class WowSDK:
         self._last_refusal = reason or self._last_refusal
         return reason is None
 
-    def _down_blocker(self, generation: int, count: int = 0) -> str | None:
+    def _down_blocker(self, generation: int, count: int = 0, *, chat: bool = False) -> str | None:
         if not self._live and self._fake is None:
             return "dry_run"
         if not self.armed or generation != self._interlocks.generation:
             return "disarmed"
         try:
-            fault = self._blocker()
+            if self._sending and not chat:
+                return 'chat_busy'
+            fault = self._blocker(chat=chat)
         except Exception:
             self._last_error = "safety_check_failed"
             fault = self._last_error
@@ -450,6 +459,91 @@ class WowSDK:
                         self._taps.pop(k, None)
                 sent = self._record("tap", {k}, "release_uncertain" if k in actuator.release_uncertain else None)
         return sent
+
+    def _party_clipboard(self, text: str) -> AbstractContextManager[int | None]:
+        return nullcontext(None) if self._fake is not None else temporary_text(text)
+
+    def send_party(self, text: str) -> bool:
+        """Attempt one /p message in focused WoW. Requires live=True and arm().
+
+        Pass plain text only, up to 180 UTF-8 bytes. Invalid text raises ValueError.
+        Uses Enter, clipboard paste and Enter. Keep hands off until it returns.
+        The clipboard must be empty or plain text. A newer copy takes priority.
+
+        True means the submit key was sent, not that another player received it.
+        False means no confirmed submission. Check status().last_refusal and the
+        game before trying again. An interrupted operation can leave chat open.
+        No automatic retries. Fake sessions never touch the system clipboard.
+        """
+        if (not isinstance(text, str) or not text.strip() or text.lstrip().startswith("/")
+                or not text.isprintable() or len(text.encode("utf-8")) > 180):
+            raise ValueError("expected one printable party message, no leading slash, up to 180 UTF-8 bytes")
+        with self._dispatch:
+            generation = self._interlocks.generation
+            if self._sending:
+                return self._record("send_party", set(), "chat_busy")
+            if self._actuator and self._actuator.held:
+                return self._record("send_party", set(), "key_held")
+            if reason := self._down_blocker(generation, 4):
+                return self._record("send_party", set(), reason)
+            self._sending = True
+        submitted = False
+        reason = None
+        try:
+            with self._party_clipboard("/p " + text) as token:
+                self._chat_step(generation, "open", token)
+                counter = self._chat_step(generation, "paste", token)
+                self._chat_step(generation, "submit", token, counter)
+                submitted = True
+                self._chat_step(generation, "closed", None)
+        except OSError as exc:
+            reason = str(exc) if str(exc).startswith("clipboard_") else "clipboard_error"
+        except _ChatAbort as exc:
+            reason = str(exc)
+        finally:
+            with self._dispatch:
+                self._sending = False
+                if reason or not submitted:
+                    self.disarm(reason or "chat_interrupted")
+                    if submitted:
+                        self._last_error = "submitted_" + str(reason)
+                self._record("send_party", set(), None if submitted else reason or "chat_interrupted")
+        return submitted
+
+    def _chat_step(self, generation: int, step: str, token: int | None, previous: int | None = None) -> int:
+        # Never block capture or the kill switch while waiting for an edit-box transition.
+        deadline = time.monotonic() + 1.5
+        earliest = time.monotonic() + (0.15 if step == "submit" else 0)
+        while True:
+            with self._dispatch:
+                if reason := self._down_blocker(generation, chat=True):
+                    raise _ChatAbort(reason)
+                state = self.state()
+                if state is None or state.chat_edit_open is None:
+                    raise _ChatAbort("chat_unknown")
+                if token is not None and _sequence() != token:
+                    raise _ChatAbort("clipboard_changed")
+                if step == "open" and state.chat_edit_open:
+                    raise _ChatAbort("chat_open")
+                if step == "submit" and not state.chat_edit_open:
+                    raise _ChatAbort("chat_closed")
+                if time.monotonic() >= deadline:
+                    raise _ChatAbort("chat_" + step + "_timeout")
+                if step == "closed" and not state.chat_edit_open:
+                    return state.counter
+                if step == "open" or (step in ("paste", "submit") and state.chat_edit_open
+                                      and state.counter != previous and time.monotonic() >= earliest):
+                    assert self._actuator is not None
+                    try:
+                        if step == "paste":
+                            self._actuator._paste()
+                        else:
+                            self._actuator.tap("enter")
+                    except Exception as exc:
+                        self._dispatch_error()
+                        raise _ChatAbort(self._last_error or "input_error") from exc
+                    return state.counter
+            self._stopped.wait(0.01)
 
     def release_all(self) -> None:
         with self._dispatch:

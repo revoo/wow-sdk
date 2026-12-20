@@ -77,3 +77,33 @@ checked with rendered Lua fixtures. Actual Windows capture, registration and
 game visibility need commissioning. To roll back, stop capture and release
 keys, restore both the previous Python package and its matching addon, then
 verify version and counter progress with input disabled.
+
+## One party message
+
+Start in a party with chat closed, Enter bound to open chat and Ctrl+V enabled.
+Run this standalone, switch to WoW within five seconds and leave the keyboard alone.
+
+```python
+import time
+from wow_sdk import WowSDK
+
+with WowSDK(live=True) as bot:
+    time.sleep(5)
+    bot.arm()
+    if bot.armed:
+        print(bot.send_party("Hello from Buddy!"))
+    print(bot.status())
+```
+
+`send_party(text)` makes one attempt. Use a single printable line of up to
+180 UTF-8 bytes without a leading slash. The SDK opens chat, waits for the
+edit box, pastes `/p ` plus your text, and submits once. It checks focus,
+session, clipboard changes and advancing observations. The edit signal cannot
+verify the actual text, recipient or party membership. True reports submit key
+delivery only. Check WoW before retrying. If interrupted, inspect any open
+draft and clear it manually. Ctrl+0 remains available.
+
+Use an empty or plain-text Windows clipboard. Images, rich text and other
+formats cause refusal. The SDK attempts to restore earlier text unless someone
+copied something new. Avoid copying during the call. Clipboard history or sync
+may retain the message. Diagnostics omit the text.

@@ -79,6 +79,13 @@ class KeyActuator:
             self.hold(key)
             self.let_go(key)
 
+    def _paste(self) -> None:
+        self.hold("ctrl")
+        try:
+            self.tap("v")
+        finally:
+            self.let_go("ctrl")
+
     def release_all(self) -> list[str]:
         with self.lock:
             released: list[str] = []
@@ -151,10 +158,29 @@ class _LiveActuator(KeyActuator):
             return True
         return not any(self.user32.GetAsyncKeyState(vk) & 0x8000 for vk in MODIFIER_VKS)
 
+    def _paste(self) -> None:
+        # Send the chord in one batch so the SDK's own Ctrl does not trip hands_off().
+        keys = (0x11, VK["v"], VK["v"], 0x11)
+        inputs = (INPUT * 4)()
+        for i, vk in enumerate(keys):
+            scan = self.user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)
+            flags = KEYEVENTF_SCANCODE | (KEYEVENTF_KEYUP if i >= 2 else 0)
+            inputs[i] = INPUT(type=INPUT_KEYBOARD, u=_U(ki=KEYBDINPUT(0, scan, flags, 0, 0)))
+        if not self.focused() or not self.hands_off():
+            raise RuntimeError("paste focus or modifiers changed")
+        sent = self.user32.SendInput(4, inputs, ctypes.sizeof(INPUT))
+        self.sent += sent
+        if sent != 4:
+            if sent == 2:
+                self.held.add("v")
+            if sent:
+                self.held.add("ctrl")
+            raise OSError("partial paste")
+
     def _send(self, key: str, up: bool) -> None:
         if sys.platform != "win32":
             raise RuntimeError("Live input requires Windows")
-        vk = VK.get(key.lower())
+        vk = 0x11 if up and key == "ctrl" else VK.get(key.lower())
         if vk is None:
             raise ValueError(f"unknown key: {key!r}")
         if not up and (not self.focused() or not self.hands_off()):
