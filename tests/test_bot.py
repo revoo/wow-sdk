@@ -401,3 +401,115 @@ def test_second_down_failure_releases_first_down() -> None:
     assert actuator.events == [("down", "a"), ("up", "a")]
     assert not bot.armed
     assert bot.status().last_error == "input_error"
+
+def test_live_gates_with_mocked_capture_registration_and_window(monkeypatch) -> None:
+    import threading
+
+    from wow_sdk import bot as bot_module
+
+    class RecordingLiveActuator(FakeActuator):
+        def __init__(self, verified_hwnd):
+            super().__init__()
+            self.verified_hwnd = verified_hwnd
+            self.dispatched = threading.Event()
+
+        def focused(self):
+            return super().focused() and self.verified_hwnd() == 9
+
+        def _down(self, key):
+            super()._down(key)
+            self.dispatched.set()
+
+    class RecordingCapture:
+        def __init__(self, clock, slot, *_args, **_kwargs):
+            self.clock, self.slot = clock, slot
+            self.identity = object()
+            self.error = None
+            self.healthy = False
+            self.verified = True
+
+        def start(self):
+            self.healthy = True
+
+        def stop(self):
+            self.healthy = False
+
+        def verified_hwnd(self):
+            return 9 if self.verified and self.healthy else None
+
+        def publish(self, number, *, edit=False):
+            t = self.clock.mono_ns()
+            state = replace(_state(t, x=0, y=0, facing=0), counter=number, chat_edit_open=edit)
+            image = np.zeros((150, 750, 3), dtype=np.uint8)
+            render(image, state)
+            self.slot.put(Frame(number, t, 0, image, capture_identity=self.identity))
+
+    class RecordingKill:
+        def __init__(self, _bindings, handlers):
+            self.handlers = handlers
+            self.alive = False
+            self.acknowledged = False
+
+        def start(self):
+            self.alive = True
+
+        def stop(self):
+            self.alive = False
+
+        def healthy(self, name):
+            return self.alive and self.acknowledged and name == "kill"
+
+    monkeypatch.setattr(bot_module.sys, "platform", "win32")
+    monkeypatch.setattr(bot_module, "WindowCaptureSource", RecordingCapture)
+    monkeypatch.setattr(bot_module, "_LiveActuator", RecordingLiveActuator)
+    monkeypatch.setattr(bot_module, "Hotkeys", RecordingKill)
+    clock = ManualClock()
+    with WowSDK(live=True, clock=clock) as bot:
+        capture, kill, act = bot._capture, bot._hotkeys, bot._actuator
+        assert isinstance(capture, RecordingCapture) and isinstance(kill, RecordingKill)
+        assert isinstance(act, RecordingLiveActuator)
+
+        def publish(number, *, edit=False):
+            version = bot._state_slot.get()[0]
+            capture.publish(number, edit=edit)
+            assert bot._state_slot.wait_newer(version, timeout=2) is not None
+
+        assert bot.arm_blocker() == "kill_unavailable"
+        kill.acknowledged = True
+        publish(1)
+        assert bot.state() is not None and bot.arm_blocker() == "no_progress"
+        publish(2, edit=None)
+        assert bot.arm_blocker() == "chat_unknown"
+        publish(3, edit=True)
+        assert bot.arm_blocker() == "chat_open"
+        publish(4)
+        act.is_hands_off = False
+        assert bot.arm_blocker() == "modifiers_down"
+        act.is_hands_off = True
+        capture.verified = False
+        assert bot.arm_blocker() == "window_unverified"
+        capture.verified = True
+        bot.arm()
+        assert bot.armed
+
+        result = []
+        caller = threading.Thread(target=lambda: result.append(bot.tap("1")))
+        caller.start()
+        assert act.dispatched.wait(1)
+        kill.handlers["kill"]()
+        caller.join(1)
+        assert result == [True]  # kill released the already delivered down
+        assert act.events == [("down", "1"), ("up", "1")]
+        assert not bot.armed
+
+        bot.arm()
+        assert bot.set_held_keys({"w"})
+        kill.alive = False
+        assert not bot.tap("2") and not act.held
+        assert bot.status().last_refusal == "kill_unavailable"
+        kill.alive = True
+        bot.arm()
+        assert bot.set_held_keys({"w"})
+        capture.identity = object()
+        assert not bot.tap("2") and not act.held
+        assert bot.status().last_refusal == "no_progress"
