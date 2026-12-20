@@ -70,6 +70,9 @@ def _sample_state() -> GameState:
         t_mono_ns=123_000_000,
         frame_id=42,
         counter=0x0ABCDE,
+        action_page=1,
+        bonus_offset_known=True,
+        action_bar_valid=True,
         player=PlayerState(
             health_pct=0.762,
             health_max=491,
@@ -264,7 +267,7 @@ def test_locate_uses_bottom_left_roi() -> None:
 
 
 def test_protocol_magic_mismatch_returns_none() -> None:
-    assert PROTOCOL_MAGIC == 0x534401
+    assert PROTOCOL_MAGIC == 0x534402
     exp = _sample_state()
     img = _frame()
     origin = render(img, exp)
@@ -364,7 +367,7 @@ def test_worker_hydrates_and_evicts_plate_names() -> None:
     # Exercise background thread start/stop
     worker.start()
     try:
-        frames.put(FakeFrame(4, 400, img2))
+        frames.put(FakeFrame(4, 0, img2))
         res = states.wait_newer(0, timeout=1.0)
         assert res is not None
         assert res[1].frame_id == 4
@@ -591,7 +594,8 @@ def lua():
     runtime = lupa.LuaRuntime(unpack_returned_tuples=True)
     runtime.execute(MOCK_LUA)
     runtime.globals().SRC = ADDON_LUA.read_text(encoding="utf-8")
-    runtime.execute('assert(load(SRC, "StateBridgeSDK.lua"))("StateBridgeSDK")')
+    runtime.globals().CHAT_SRC = ADDON_LUA.with_name("Chat.lua").read_text(encoding="utf-8")
+    runtime.execute('NS = {}; assert(load(CHAT_SRC))("StateBridgeSDK", NS); assert(load(SRC))("StateBridgeSDK", NS)')
     runtime.execute(
         """
       function emit_event(ev, ...)
@@ -622,8 +626,9 @@ def _lua_image(runtime) -> tuple[np.ndarray, tuple[int, int]]:
     assert len(cells) == N_CELLS
     for t in cells:
         x = ox + t.points[1][3]
+        y = oy - t.points[1][4]
         rgb = [round(c * 255) for c in t.rgb.values()]
-        img[oy : oy + CELL, x : x + CELL, :3] = rgb[::-1]
+        img[y : y + CELL, x : x + CELL, :3] = rgb[::-1]
     for k, b in enumerate(g.BARS_MADE.values()):
         if not b.shown:
             continue
@@ -649,7 +654,7 @@ def test_lua_geometry_and_ui_errors_preserved(lua) -> None:
     strip = next(f for f in g.ALL.values() if f.OnUpdate)
     assert strip.ignore is True and strip.scale == pytest.approx(768 / 1440)
     assert (strip.w, strip.h) == (STRIP_W, STRIP_H)
-    assert (STRIP_W, STRIP_H) == (664, 50)
+    assert (STRIP_W, STRIP_H) == (664, 86)
     p = strip.points[1]
     assert (p[1], p[2], p[3], p[4]) == ("BOTTOMLEFT", "BOTTOMLEFT", MARGIN, MARGIN)
     bars = list(g.BARS_MADE.values())
@@ -766,7 +771,7 @@ def test_lua_secret_values_zero_errors(lua) -> None:
     # Zero Lua errors
     lua.execute("SlashCmdList.STATEBRIDGESDK('')")
     lines = list(lua.globals().PRINTED_LINES.values())
-    assert any("StateBridgeSDK 0.1.0:" in line and "0 errors" in line for line in lines)
+    assert any("StateBridgeSDK 0.2.0:" in line and "0 errors" in line for line in lines)
 
 
 def test_lua_bonus_bar_offset_and_combat_events(lua) -> None:
@@ -814,3 +819,125 @@ def test_lua_bonus_bar_offset_and_combat_events(lua) -> None:
     assert got2.player.bonus_bar_offset == 2
     assert got2.slot(1).is_interrupt is True
     assert got2.slot(1).lacking_resource is True
+
+
+def test_wire2_loss_wrap_and_reacquisition() -> None:
+    from wow_sdk.capture import Frame
+    from wow_sdk.statebridge import COMMIT, cell_rect
+
+    clock = ManualClock()
+    worker = StateBridgeWorker(Latest(), Latest(), clock)
+    state = _sample_state()
+    identity = object()
+
+    def push(frame_id, counter, *, session=1, crop=False, partial=False, future=False, source=identity):
+        image = _frame()
+        origin = render(image, replace(state, counter=counter, session=session))
+        if crop:
+            image = image[:, :400]
+        if partial:
+            x, y, w, h = cell_rect(origin, COMMIT)
+            image[y:y + h, x:x + w] = 0
+        worker._process(Frame(frame_id, clock.mono_ns() + int(future), 0, image, capture_identity=source))
+
+    push(1, 0xFFFFFF)
+    assert worker.last_good is not None and not worker.advanced
+    push(2, 0)
+    assert worker.advanced
+    clock.advance(1_000_000_000)
+    push(3, 0)
+    assert worker.last_good.t_mono_ns == 0
+    clock.advance(600_000_000)
+    push(4, 0)
+    assert worker.fault == "stale_perception" and worker.states.get()[1] is None
+    push(5, 1)
+    assert not worker.advanced
+    push(6, 2, crop=True)
+    assert worker.fault == "decode_loss"
+    push(7, 3, partial=True)
+    assert worker.fault == "decode_loss"
+    push(8, 4, future=True)
+    assert worker.fault == "stale_perception"
+    push(9, 5)
+    push(10, 6)
+    assert worker.advanced
+    push(11, 1, session=2)
+    assert not worker.advanced and worker.fault is None
+    push(12, 2, session=2, source=object())
+    assert not worker.advanced
+
+
+def test_wire2_real_lua_optional_fields_and_chat(lua) -> None:
+    from wow_sdk.capture import Frame
+
+    lua.execute("""
+        NUM_CHAT_WINDOWS = 2
+        ChatFrame1EditBox = { IsShown = function() return false end }
+        ChatFrame2EditBox = { IsShown = function() return true end }
+        local guid, hp, max, exists = UnitGUID, UnitHealth, UnitHealthMax, UnitExists
+        local partner = "Player-Partner"
+        function UnitGUID(u)
+          if u == "party1" then return partner end
+          if u:match("^party") then return nil end
+          return guid(u)
+        end
+        function UnitExists(u)
+          if u == "party1" or u == "party1target" then return true end
+          if u:match("^party") then return false end
+          return exists(u)
+        end
+        function UnitHealth(u)
+          if u:match("^party") then return make_secret(72) end
+          return hp(u)
+        end
+        function UnitHealthMax(u)
+          if u:match("^party") then return make_secret(100) end
+          return max(u)
+        end
+        function UnitIsGroupLeader(u) return false end
+        function GetNumSubgroupMembers() return 1 end
+        function replacePartner() partner = "Player-Replacement" end
+        function chat(text, sender)
+          emit_event("CHAT_MSG_PARTY", text, "short name", nil, nil, nil, nil, nil, nil, nil, nil, nil, sender)
+        end
+        T = 100
+        chat(string.rep("a", 179) .. "é", "Player-Partner")
+        frame()
+    """)
+    clock = ManualClock()
+    worker = StateBridgeWorker(Latest(), Latest(), clock)
+    for i in range(12):
+        lua.execute("T = T + 0.13; frame()" if i else "frame()")
+        image, _ = _lua_image(lua)
+        worker._process(Frame(i + 1, clock.mono_ns(), 0, image))
+        clock.advance(130_000_000)
+    assert worker.advanced
+    got = worker.states.get()[1]
+    assert got is not None and got.chat_edit_open is True
+    assert got.leader is not None and got.leader.source == "first_party_member"
+    assert got.leader.health_pct == pytest.approx(0.72)
+    assert got.leader.target is not None and got.leader.target.guid is None
+    (message,) = worker.messages.drain()
+    assert message.text == "a" * 179 and message.truncated
+    assert message.matches_leader is True and message.own is False
+    assert worker.messages.drain() == ()
+    assert len(worker.messages.recent()) == 1
+
+    lua.execute("""
+        replacePartner()
+        ChatFrame2EditBox.IsShown = function() error("bad edit frame") end
+        C_ActionBar.GetActionBarPage = function() return nil end
+        GetActionBarPage = nil
+        NS.paintChat = function(write) write(89, 4); error("partial chat paint") end
+        T = T + 0.13; frame()
+    """)
+    image, origin = _lua_image(lua)
+    lost = read(image, origin)
+    assert lost is not None and lost.chat_edit_open is None and not lost.chat_transport_valid
+    assert not lost.action_bar_valid and lost.action_page is None and not lost.slot(1).has_action
+    assert lost.roster_generation != got.roster_generation
+
+    # Inject a fault in a core paint group after magic was previously committed.
+    lua.execute("BARS_MADE[1].Hide = function() error('broken widget') end; frame()")
+    image, origin = _lua_image(lua)
+    assert read(image, origin) is None

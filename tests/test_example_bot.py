@@ -49,7 +49,9 @@ def _plate(
 def _step(bot: WowSDK, brain: PatrolAndFightBot, simulated_state: GameState) -> str:
     # WowSDK.tap() and set_held_keys() inspect bot.state() inside Interlocks,
     # so tests push each snapshot through bot.state_slot just like the live worker.
-    bot.state_slot.put(simulated_state)
+    bot.state_slot.put(replace(simulated_state, chat_edit_open=False))
+    if not bot.armed:
+        bot.arm()
     return brain.tick(bot, bot.state(), bot.now_s())
 
 
@@ -256,7 +258,8 @@ def test_bot_skeleton_routes_every_mode() -> None:
     assert run_tick(bot, None, bot.now_s()) == "WAIT"
 
     patrol_state = build_demo_state(clock.mono_ns())
-    bot.state_slot.put(patrol_state)
+    bot.state_slot.put(replace(patrol_state, chat_edit_open=False))
+    bot.arm()
     assert handle_ui_popups_and_npcs(bot, patrol_state, bot.now_s()) is False
     assert target_npc(bot, patrol_state, bot.now_s()) is False
     assert target_mob(bot, patrol_state, bot.now_s()) is False
@@ -264,7 +267,7 @@ def test_bot_skeleton_routes_every_mode() -> None:
     assert fake_actuator.held == set()
 
     fight_state = build_demo_state(clock.mono_ns(), in_combat=True)
-    bot.state_slot.put(fight_state)
+    bot.state_slot.put(replace(fight_state, chat_edit_open=False))
     assert run_tick(bot, bot.state(), bot.now_s()) == "FIGHT"
 
     loot_state = build_demo_state(clock.mono_ns(), target_exists=True, target_dead=True, target_lootable=True)
@@ -272,14 +275,14 @@ def test_bot_skeleton_routes_every_mode() -> None:
     assert run_tick(bot, bot.state(), bot.now_s()) == "LOOT"
 
     skin_state = replace(loot_state, target=replace(loot_state.target, lootable=False, skinnable=True))
-    bot.state_slot.put(skin_state)
+    bot.state_slot.put(replace(skin_state, chat_edit_open=False))
     assert run_tick(bot, bot.state(), bot.now_s()) == "LOOT"
 
     rest_state = build_demo_state(clock.mono_ns(), health_pct=0.50)
-    bot.state_slot.put(rest_state)
+    bot.state_slot.put(replace(rest_state, chat_edit_open=False))
     assert run_tick(bot, bot.state(), bot.now_s()) == "REST"
 
     dead_state = replace(patrol_state, player=replace(patrol_state.player, dead=True))
-    bot.state_slot.put(dead_state)
+    bot.state_slot.put(replace(dead_state, chat_edit_open=False))
     assert run_tick(bot, bot.state(), bot.now_s()) == "DEAD"
     assert bot.armed is False

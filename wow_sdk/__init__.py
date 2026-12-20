@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from .actuator import FakeActuator, Hotkeys, KeyActuator, LiveActuator
-from .bot import WalkResult, WowSDK
+from .actuator import FakeActuator, Hotkeys, KeyActuator
+from .bot import InputResult, SDKStatus, WalkResult, WowSDK
 from .capture import Frame, FrameSourceBase, GameWindow, WindowCaptureSource, find_forever_window, find_window_by_title
+from .chatlink import PartyMessage
 from .clearance import Clearance
 from .clock import Clock, ManualClock, SystemClock
 from .interlocks import Interlocks
@@ -17,6 +18,8 @@ from .types import (
     CdState,
     CombatEvents,
     GameState,
+    LeaderState,
+    LeaderTarget,
     MotionState,
     Plate,
     PlayerState,
@@ -41,10 +44,12 @@ __all__ = [
     "GameWindow",
     "Hotkey",
     "Hotkeys",
+    "InputResult",
     "Interlocks",
     "KeyActuator",
     "Latest",
-    "LiveActuator",
+    "LeaderState",
+    "LeaderTarget",
     "ManualClock",
     "MeshSteering",
     "MotionState",
@@ -52,6 +57,7 @@ __all__ = [
     "NavMesh",
     "NavMeshManager",
     "NavMeshStore",
+    "PartyMessage",
     "Plate",
     "PlayerState",
     "Point",
@@ -62,6 +68,7 @@ __all__ = [
     "Roads",
     "Rounder",
     "Route",
+    "SDKStatus",
     "StateBridgeDecoder",
     "StateBridgeWorker",
     "Steering",

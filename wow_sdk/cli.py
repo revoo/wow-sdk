@@ -73,7 +73,10 @@ def cmd_test_walk(
     kill_hotkey: str,
     window_title: str | None,
 ) -> int:
-    with WowSDK(navmesh_dir=navmesh_dir, kill_hotkey=kill_hotkey, window_title=window_title) as bot:
+    if window_title is not None:
+        print("Custom window titles are available in inspect mode.")
+        return 1
+    with WowSDK(navmesh_dir=navmesh_dir, kill_hotkey=kill_hotkey, live=True) as bot:
         print("Waiting for StateBridgeSDK state...")
         if not bot.wait_until(lambda s: s.player.pos is not None, timeout_s=15.0):
             print("No position received from StateBridgeSDK within 15s.")
@@ -81,11 +84,14 @@ def cmd_test_walk(
         s = bot.state()
         if use_mesh and s is not None and s.player.map_id is not None:
             bot.navmesh(s.player.map_id)
-        print(f"Current pos={s.player.pos if s else None}. Focus WoW and press Enter to arm (Ctrl+0 disarms)...")
-        input()
+        print(f"Current pos={s.player.pos if s else None}. Arm requires WoW to be focused at the call.")
+        input("Enter to request arm: ")
         bot.arm()
+        if not bot.armed:
+            print(f"Arm refused ({bot.arm_blocker() or 'cancelled'}).")
+            return 1
         result = bot.walk_to((north, west), arrive_yd=arrive_yd, use_mesh=use_mesh, timeout_s=120.0)
-        print(f"walk_to finished: {result} (disarm reason: {bot.interlocks.reason})")
+        print(f"walk_to finished: {result} (disarm reason: {bot.status().disarm_reason})")
         return 0 if result == "arrived" else 1
 
 

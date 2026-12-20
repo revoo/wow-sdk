@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 
@@ -22,8 +23,15 @@ class Latest[T]:
             listeners = list(self._listeners)
             self._cond.notify_all()
         for fn in listeners:  # outside the lock: listeners may take their own locks
-            fn()
+            try:
+                fn()
+            except Exception:
+                logging.getLogger(__name__).warning("Latest listener failed")
         return version
+
+    def clear(self) -> None:
+        with self._cond:
+            self._value = None
 
     def get(self) -> tuple[int, T | None]:
         with self._cond:

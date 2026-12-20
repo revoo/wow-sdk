@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
+from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
 
-from .actuator import Hotkeys, KeyActuator, LiveActuator
-from .capture import Frame, WindowCaptureSource, find_forever_window, find_window_by_title
+from .actuator import TAP_HOLD_S, FakeActuator, Hotkeys, KeyActuator, _LiveActuator
+from .capture import Frame, WindowCaptureSource, find_forever_window, find_window_by_title, is_foreground
+from .chatlink import PartyMessage
 from .clock import Clock, ManualClock, SystemClock
 from .interlocks import Interlocks
 from .keys import VK, MoveKeys, parse_hotkey
@@ -24,6 +28,41 @@ from .walker import MeshSteering, Release, Rounder, Steering, steer_to
 WalkResult = Literal["arrived", "stuck", "interrupted", "timeout", "disarmed", "no_position"]
 
 
+@dataclass(frozen=True, slots=True)
+class SDKStatus:
+    capturing: bool
+    capture_error: str | None
+    protocol: int | None
+    state_age_ms: float | None
+    observation_fault: str | None
+    progressing: bool
+    focused: bool
+    armed: bool
+    generation: int
+    dry_run: bool
+    kill_healthy: bool
+    held_keys: tuple[str, ...]
+    last_refusal: str | None
+    last_error: str | None
+    disarm_reason: str | None
+    observation_losses: int
+    chat_dropped: int
+    chat_gaps: int
+    chat_incomplete: int
+
+
+@dataclass(frozen=True, slots=True)
+class InputResult:
+    id: int
+    t_mono_ns: int
+    frame_id: int | None
+    operation: str
+    keys: tuple[str, ...]
+    sent: bool
+    reason: str | None
+    recorded: bool
+
+
 class WowSDK:
     """Class-agnostic synchronous hardware abstraction facade for WoW: Forever."""
 
@@ -33,15 +72,22 @@ class WowSDK:
         move_keys: MoveKeys | None = None,
         kill_hotkey: str = "ctrl+0",
         max_hz: float = 30.0,
-        actuator: KeyActuator | None = None,
+        actuator: FakeActuator | None = None,
         clock: Clock | None = None,
         window_title: str | None = None,
+        *,
+        live: bool = False,
+        cap_s: float | None = None,
     ) -> None:
+        if actuator is not None and (not isinstance(actuator, FakeActuator) or live):
+            raise ValueError("actuator injection is for offline recording only")
+        if live and sys.platform != "win32":
+            raise RuntimeError("live input requires Windows")
         self.clock: Clock = clock if clock is not None else SystemClock()
         self.move_keys: MoveKeys = move_keys if move_keys is not None else MoveKeys()
         self._frame_slot: Latest[Frame] = Latest()
         self._state_slot: Latest[GameState] = Latest()
-        self.worker = StateBridgeWorker(self._frame_slot, self._state_slot, self.clock)
+        self._worker = StateBridgeWorker(self._frame_slot, self._state_slot, self.clock)
         self.navmeshes = NavMeshStore(Path(navmesh_dir) if navmesh_dir is not None else Path("runs/navmesh"))
         self._release = Release()
         self._last_tick_ns: int | None = None
@@ -52,51 +98,91 @@ class WowSDK:
             win = find_forever_window()
             return None if win is None else win.hwnd
 
-        if actuator is not None:
-            self.actuator: KeyActuator = actuator
-            self.capture: WindowCaptureSource | None = None
-            self.hotkeys: Hotkeys | None = None
-            self.interlocks = Interlocks(self.clock)
-        else:
-            if sys.platform != "win32":
-                raise RuntimeError("LiveActuator requires Windows; pass actuator=FakeActuator() for headless use")
-            self.actuator = LiveActuator(_find_window)
-            self.capture = WindowCaptureSource(
+        self._fake = actuator
+        self._live = live and window_title is None
+        self._actuator: KeyActuator | None = actuator
+        self._capture = None
+        if actuator is None and sys.platform == "win32":
+            self._capture = WindowCaptureSource(
                 self.clock, self._frame_slot, _find_window, max_hz=max_hz,
                 what=window_title or "game window", stall_s=None if window_title else 5.0,
             )
-            hk = Hotkeys({"kill": parse_hotkey(kill_hotkey)}, {"kill": lambda: self.disarm("kill hotkey")})
-            self.hotkeys = hk
-            self.interlocks = Interlocks(
-                self.clock,
-                health={"kill key": lambda: hk.alive and "kill" not in hk.failed},
-            )
-        self.interlocks.on_disarm.append(lambda _reason: self.release_all())
+        if self._live:
+            assert self._capture is not None
+            self._actuator = _LiveActuator(self._capture.verified_hwnd)
+        self._kill_binding = {"kill": parse_hotkey(kill_hotkey)}
+        self._hotkeys: Hotkeys | None = None
+        self._interlocks = Interlocks(self.clock, cap_s=cap_s)
+        self._dispatch = self._worker.publish_lock
+        self._lifecycle = threading.Lock()
+        self._stopped = threading.Event()
+        self._kill_pending = threading.Event()
+        self._monitor: threading.Thread | None = None
+        self._started = False
+        self._last_refusal: str | None = None
+        self._last_error: str | None = None
+        self._taps: dict[str, object] = {}
+        self._result_id = 0
+        self._input_results: deque[InputResult] = deque(maxlen=256)
+        self._worker.on_invalidated = self._observation_lost
+
+    @property
+    def interlocks(self) -> Interlocks:
+        if self._fake is None:
+            raise AttributeError("live interlocks are internal; use status()")
+        return self._interlocks
 
     @property
     def frame_slot(self) -> Latest[Frame]:
+        if self._fake is None:
+            raise AttributeError("frame injection requires FakeActuator")
         return self._frame_slot
 
     @property
     def state_slot(self) -> Latest[GameState]:
+        if self._fake is None:
+            raise AttributeError("state injection requires FakeActuator")
         return self._state_slot
 
     def start(self) -> None:
-        self.worker.start()
-        if self.capture is not None:
-            self.capture.start()
-        if self.hotkeys is not None:
-            self.hotkeys.start()
+        with self._lifecycle:
+            if self._started:
+                return
+            try:
+                self._worker.start()
+                if self._capture is not None:
+                    self._capture.start()
+                if self._live:
+                    self._hotkeys = Hotkeys(self._kill_binding, {"kill": self._kill})
+                    self._hotkeys.start()
+                self._stopped.clear()
+                self._monitor = threading.Thread(target=self._safety_watch, name="wow-sdk-safety", daemon=True)
+                self._started = True
+                self._monitor.start()
+            except BaseException:
+                self._stop()
+                raise
 
     def stop(self) -> None:
+        with self._lifecycle:
+            self._stop()
+
+    def _stop(self) -> None:
+        self._stopped.set()
+        self.disarm("stopped")
         try:
-            self.disarm("stopped")
+            if self._monitor is not None and self._monitor.is_alive():
+                self._monitor.join()
+            if self._hotkeys is not None:
+                self._hotkeys.stop()
         finally:
-            if self.hotkeys is not None:
-                self.hotkeys.stop()
-            if self.capture is not None:
-                self.capture.stop()
-            self.worker.stop()
+            try:
+                if self._capture is not None:
+                    self._capture.stop()
+            finally:
+                self._worker.stop()
+                self._frame_slot.clear()
+                self._started = False
 
     def __enter__(self) -> WowSDK:
         self.start()
@@ -105,29 +191,148 @@ class WowSDK:
     def __exit__(self, *_exc: object) -> None:
         self.stop()
 
-    def arm(self) -> None:
-        self.interlocks.arm()
+    def _kill(self) -> None:
+        self._kill_pending.set()
+        try:
+            self.disarm("kill")
+        finally:
+            self._kill_pending.clear()
+
+    def _kill_healthy(self) -> bool:
+        return self._fake is not None or (self._hotkeys is not None and self._hotkeys.healthy("kill"))
+
+    def _blocker(self, *, require_focus: bool = True) -> str | None:
+        if not self._live and self._fake is None:
+            return "dry_run"
+        actuator = self._actuator
+        assert actuator is not None
+        if actuator.release_uncertain:
+            return "release_uncertain"
+        if self._kill_pending.is_set():
+            return "kill"
+        if not self._kill_healthy():
+            return "kill_unavailable"
+        if self._fake is None:
+            capture = self._capture
+            if not self._started or self._stopped.is_set() or capture is None or not capture.healthy:
+                return "capture_unavailable"
+            if capture.verified_hwnd() is None:
+                return "window_unverified"
+            if not self._worker.matches_capture(capture.identity):
+                return "no_progress"
+        state = self.state()
+        if state is None:
+            return (self._worker.fault or "stale_perception") if self._fake is None else "stale_perception"
+        if self._fake is None and not self._worker.advanced:
+            return "no_progress"
+        if state.chat_edit_open is not False:
+            return "chat_open" if state.chat_edit_open else "chat_unknown"
+        if not actuator.hands_off():
+            return "modifiers_down"
+        if require_focus and not actuator.focused():
+            return "focus_lost"
+        if self._interlocks.run_left_s() == 0.0:
+            return "time_cap"
+        return None
+
+    def arm_blocker(self, *, require_focus: bool = True) -> str | None:
+        with self._dispatch:
+            return self._blocker(require_focus=require_focus)
+
+    def arm(self, *, expected_generation: int | None = None) -> None:
+        with self._dispatch:
+            if expected_generation is not None and expected_generation != self._interlocks.generation:
+                return
+            reason = self._blocker()
+            if reason is not None:
+                self._last_refusal = reason
+                if self.armed:
+                    self.disarm(reason)
+                return
+            if not self.armed:
+                self._interlocks.arm()
+                self._last_refusal = None
 
     def disarm(self, reason: str = "manual") -> None:
-        self.interlocks.disarm(reason)
+        with self._dispatch:
+            self._interlocks.disarm(reason)
+            self.release_all()
+
+    def _observation_lost(self) -> None:
+        if self.armed or self._fake is None:
+            self.disarm(self._worker.fault or "decode_loss")
+
+    def _safety_watch(self) -> None:
+        while not self._stopped.wait(0.05):
+            with self._dispatch:
+                if not self.armed:
+                    continue
+                try:
+                    reason = self._blocker()
+                except Exception:
+                    self._last_error = "safety_check_failed"
+                    reason = "safety_check_failed"
+                if reason is not None:
+                    self._last_refusal = reason
+                    self.disarm(reason)
 
     @property
     def armed(self) -> bool:
-        return self.interlocks.armed
+        return self._interlocks.armed
 
     @property
     def running(self) -> bool:
-        return self.interlocks.armed
+        return self.armed
 
     def now_s(self) -> float:
         return self.clock.mono_ns() / 1e9
 
     def state(self) -> GameState | None:
-        return self._state_slot.get()[1]
+        if self._fake is None:
+            capture = self._capture
+            if capture is None or not capture.healthy or not self._worker.matches_capture(capture.identity):
+                return None
+            state = self._worker.last_good if self._worker.fault is None else None
+        else:
+            state = self._state_slot.get()[1]
+        return state if state is not None and state.is_fresh(self.clock.mono_ns()) else None
+
+    def latest_frame_packet(self) -> Frame | None:
+        return self._frame_slot.get()[1]
 
     def latest_frame(self) -> np.ndarray | None:
-        frame = self._frame_slot.get()[1]
+        frame = self.latest_frame_packet()
         return None if frame is None else frame.image[..., :3]
+
+    def party_messages(self) -> tuple[PartyMessage, ...]:
+        return self._worker.messages.drain()
+
+    def recent_party_messages(self, after: int = 0) -> tuple[tuple[int, PartyMessage], ...]:
+        return self._worker.messages.recent(after)
+
+    def recent_input_results(self, after: int = 0) -> tuple[InputResult, ...]:
+        with self._dispatch:
+            return tuple(result for result in self._input_results if result.id > after)
+
+    def status(self) -> SDKStatus:
+        with self._dispatch:
+            capture, actuator = self._capture, self._actuator
+            state = self.state()
+            last_good = self._worker.last_good
+            focused = actuator.focused() if actuator else is_foreground(capture.verified_hwnd() if capture else None)
+            return SDKStatus(
+                capture.healthy if capture else self._started and self._fake is not None,
+                capture.error if capture else None,
+                2 if state is not None else None,
+                last_good.age_ms(self.clock.mono_ns()) if last_good else None,
+                self._worker.fault if state is None else None,
+                state is not None and self._worker.advanced,
+                focused, self.armed, self._interlocks.generation,
+                not self._live and self._fake is None, self._kill_healthy(),
+                tuple(sorted(actuator.held)) if actuator else (),
+                self._last_refusal, self._last_error, self._interlocks.reason, self._worker.losses,
+                self._worker.messages.dropped, self._worker.messages.gaps, self._worker.messages.incomplete,
+            )
 
     def navmesh(self, map_id: int | None = None) -> NavMesh | None:
         if map_id is None:
@@ -142,39 +347,114 @@ class WowSDK:
         got = self.navmeshes.shared(s.player.map_id)
         return got if isinstance(got, str) else got.route(s.player.pos, to, extra=extra_cost)
 
-    def _can_act(self) -> bool:
-        checks = self.interlocks.evaluate(self.state(), self.actuator.focused(), self.actuator.hands_off())
-        if not Interlocks.all_hold(checks):
-            self.release_all()
-            return False
-        return True
+    def _record(self, operation: str, keys: set[str], reason: str | None) -> bool:
+        self._result_id += 1
+        state = self.state()
+        self._input_results.append(InputResult(
+            self._result_id, self.clock.mono_ns(), state.frame_id if state else None,
+            operation, tuple(sorted(keys)), reason is None, reason, self._fake is not None,
+        ))
+        self._last_refusal = reason or self._last_refusal
+        return reason is None
 
-    def set_held_keys(self, keys: set[str]) -> bool:
-        if not self._can_act():
-            return False
-        want = {k.lower() for k in keys}
-        for k in want:
-            if k not in VK:
-                raise ValueError(f"unknown key: {k!r}")
-        for k in sorted(self.actuator.held - want):
-            self.actuator.let_go(k)
-        for k in sorted(want - self.actuator.held):
-            self.actuator.hold(k)
-            self.interlocks.note_key()
-        return True
+    def _down_blocker(self, generation: int, count: int = 0) -> str | None:
+        if not self._live and self._fake is None:
+            return "dry_run"
+        if not self.armed or generation != self._interlocks.generation:
+            return "disarmed"
+        fault = self._blocker()
+        if fault is not None:
+            self.disarm(fault)
+            return fault
+        return None if self._interlocks.reserve(count) else "rate_limit"
+
+    def _dispatch_error(self) -> None:
+        self._last_error = "release_uncertain" if self._actuator and self._actuator.release_uncertain else "input_error"
+        self.disarm(self._last_error)
+
+    def set_held_keys(self, keys: set[str], *, _generation: int | None = None) -> bool:
+        want = {key.lower() for key in keys}
+        if unknown := want - VK.keys():
+            raise ValueError(f"unknown key: {min(unknown)!r}")
+        generation = self._interlocks.generation if _generation is None else _generation
+        with self._dispatch:
+            actuator = self._actuator
+            if actuator is None:
+                return self._record("hold", want, "dry_run" if want else None)
+            if generation != self._interlocks.generation and want:
+                return self._record("hold", want, "disarmed")
+            previous = actuator.held - self._taps.keys()
+            try:
+                for key in sorted(previous - want):
+                    actuator.let_go(key)
+                additions = want - previous
+                if additions & self._taps.keys():
+                    return self._record("hold", want, "key_held")
+                if not additions:
+                    if want and (reason := self._down_blocker(generation)):
+                        return self._record("hold", want, reason)
+                    return self._record("hold", want, None)
+                if reason := self._down_blocker(generation, len(additions)):
+                    return self._record("hold", want, reason)
+                for key in sorted(additions):
+                    if reason := self._down_blocker(generation):
+                        return self._record("hold", want, reason)
+                    actuator.hold(key)
+            except Exception:
+                self._dispatch_error()
+                self._record("hold", want, self._last_error)
+                raise
+            return self._record("hold", want, None)
 
     def tap(self, key: str) -> bool:
-        if not self._can_act():
-            return False
         k = key.lower()
         if k not in VK:
             raise ValueError(f"unknown key: {k!r}")
-        self.actuator.tap(k)
-        self.interlocks.note_key()
-        return True
+        generation = self._interlocks.generation
+        with self._dispatch:
+            actuator = self._actuator
+            if actuator is not None and k in actuator.held:
+                return self._record("tap", {k}, "key_held")
+            if reason := self._down_blocker(generation, 1):
+                return self._record("tap", {k}, reason)
+            assert actuator is not None
+            try:
+                if self._fake is not None:
+                    actuator.tap(k)
+                    return self._record("tap", {k}, None)
+                token = object()
+                self._taps[k] = token
+                actuator.hold(k)
+            except Exception:
+                self._dispatch_error()
+                self._record("tap", {k}, self._last_error)
+                raise
+        try:
+            self._stopped.wait(TAP_HOLD_S)
+        finally:
+            with self._dispatch:
+                if self._taps.get(k) is token:
+                    try:
+                        actuator.let_go(k)
+                    except Exception:
+                        self._dispatch_error()
+                        self._record("tap", {k}, self._last_error)
+                        raise
+                    finally:
+                        self._taps.pop(k, None)
+                sent = self._record("tap", {k}, "release_uncertain" if k in actuator.release_uncertain else None)
+        return sent
 
     def release_all(self) -> None:
-        self.actuator.release_all()
+        with self._dispatch:
+            self._taps.clear()
+            if self._actuator is not None:
+                try:
+                    self._actuator.release_all()
+                except Exception:
+                    self._last_error = "release_uncertain"
+                    if self.armed:
+                        self._interlocks.disarm(self._last_error)
 
     def walker_to(self, to: Point, *, arrive_yd: float = 3.0, use_mesh: bool = True) -> MeshSteering | Steering:
         s = self.state()
@@ -203,6 +483,7 @@ class WowSDK:
         self, to: Point, *, arrive_yd: float = 3.0, use_mesh: bool = True, sidesteps: int = 3,
         stop_if: Callable[[GameState], bool] | None = None, timeout_s: float | None = None,
     ) -> WalkResult:
+        generation = self._interlocks.generation
         start_s, rounder, sub = self.now_s(), Rounder(), None
         s0 = self.state()
         mesh0 = self.navmesh(s0.player.map_id) if (use_mesh and s0 is not None) else None
@@ -212,17 +493,14 @@ class WowSDK:
         mesh_built_for: int | None = s0.player.map_id if (mesh0 is not None and s0 is not None) else None
         try:
             while True:
-                if not self.armed:
+                if not self.armed or generation != self._interlocks.generation:
                     return "disarmed"
                 if timeout_s is not None and (self.now_s() - start_s) >= timeout_s:
                     return "timeout"
                 s = self.state()
-                if s is None or not s.is_fresh(self.clock.mono_ns()):
-                    self.set_held_keys(set())
-                    if not self.armed:
+                with self._dispatch:
+                    if self._down_blocker(generation) is not None or s is None:
                         return "disarmed"
-                    self.sleep_tick(20.0)
-                    continue
                 if stop_if is not None and stop_if(s):
                     return "interrupted"
                 if s.player.pos is None or s.player.facing is None:
@@ -239,13 +517,6 @@ class WowSDK:
                         )
                         mesh_built_for = s.player.map_id
                 active = sub if sub is not None else walker
-                if not self._can_act():
-                    active.update(False, s.player.pos, self.now_s())
-                    active.last_s = None
-                    if not self.armed:
-                        return "disarmed"
-                    self.sleep_tick(20.0)
-                    continue
                 if sub is not None and sub.arrived(s):
                     sub = None
                     rounder.stepped()
@@ -265,10 +536,13 @@ class WowSDK:
                         move_keys=self.move_keys, release=self._release,
                     )
                 else:
-                    self.set_held_keys(active.keys(s, self.now_s()))
+                    if not self.set_held_keys(active.keys(s, self.now_s()), _generation=generation):
+                        return "interrupted" if self.armed else "disarmed"
                 self.sleep_tick(20.0)
         finally:
-            self.release_all()
+            with self._dispatch:
+                if generation == self._interlocks.generation:
+                    self.release_all()
 
     def wait_until(self, predicate: Callable[[GameState], bool], *, timeout_s: float = 5.0, hz: float = 20.0) -> bool:
         deadline = self.now_s() + timeout_s

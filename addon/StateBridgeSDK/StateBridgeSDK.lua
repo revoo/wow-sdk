@@ -1,18 +1,18 @@
--- StateBridgeSDK v0.1.0: class-agnostic 83-cell + 3-bar + nameplate marker bridge for wow-sdk.
--- Layout matches wow_sdk/statebridge.py (PROTOCOL_MAGIC = 0x534401). Reads only; sends no input.
+-- StateBridgeSDK wire 2: 103 cells in two rows, five bars and nameplate markers.
+-- Layout matches wow_sdk/statebridge.py (PROTOCOL_MAGIC = 0x534402). Reads only; sends no input.
 
-local ADDON, _ = ...
-local VERSION = "0.1.0"
+local ADDON, NS = ...
+local VERSION = "0.2.0"
 
 local CFG = {
   CELL = 8, MARGIN = 4, BAR_W = 500, BAR_H = 10, BAR_GAP = 4, MARK = 8,
-  MAX_PLATES = 10, PLATE_CELLS = 3, NAME_CELLS = 11, N_CELLS = 83,
+  MAX_PLATES = 10, PLATE_CELLS = 3, NAME_CELLS = 11, N_CELLS = 103, BASE_CELLS = 83,
   NAME_HOLD = 0.1, FALL_MIN_S = 0.3, GCD_MAX = 1.5, WORLD_SCALE = 16,
-  FULL24 = 16777215, TWO24 = 16777216, PROTOCOL_MAGIC = 0x534401,
+  FULL24 = 16777215, TWO24 = 16777216, PROTOCOL_MAGIC = 0x534402,
   SKIN_LINE = 393, SKINNABLE = UNIT_SKINNABLE_LEATHER or "Skinnable",
-  ANCHORS = { {255, 0, 255}, {255, 255, 0}, {0, 128, 255} },
+  ANCHORS = { {255, 0, 255}, {255, 255, 0}, {0, 255, 128} },
   BAR_BG = { 48, 0, 96 },
-  BAR_FILL = { {0, 255, 0}, {255, 255, 0}, {255, 0, 0} },
+  BAR_FILL = { {0, 255, 0}, {255, 255, 0}, {255, 0, 0}, {0, 255, 255}, {255, 128, 0} },
   CLASSES = { normal = 1, elite = 2, rare = 3, rareelite = 4, worldboss = 5, trivial = 6, minus = 7 },
   OUTCOMES = { WOUND = 1, MISS = 2, DODGE = 3, PARRY = 4, BLOCK = 5, RESIST = 6, ABSORB = 6, DEFLECT = 6, REFLECT = 6, IMMUNE = 7, EVADE = 7 },
   CAST_START = { UNIT_SPELLCAST_START = true, UNIT_SPELLCAST_CHANNEL_START = true },
@@ -34,7 +34,7 @@ local NATURE = 8
 local function secret(v)
   if issecretvalue == nil then return false end
   local ok, s = pcall(issecretvalue, v)
-  return ok and s == true
+  return not ok or s == true
 end
 
 local function get(fn, ...)
@@ -198,14 +198,15 @@ local function build()
   strip:SetScale(768 / physH)
   strip:SetFrameStrata("TOOLTIP")
   strip:SetFrameLevel(9000)
-  strip:SetSize(CFG.N_CELLS * CFG.CELL, CFG.CELL + #CFG.BAR_FILL * (CFG.BAR_H + CFG.BAR_GAP))
+  strip:SetSize(CFG.BASE_CELLS * CFG.CELL, 86)
   strip:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", CFG.MARGIN, CFG.MARGIN)
   for i = 0, CFG.N_CELLS - 1 do
     local t = strip:CreateTexture(nil, "ARTWORK"); t:SetSize(CFG.CELL, CFG.CELL)
-    t:SetPoint("BOTTOMLEFT", strip, "BOTTOMLEFT", i * CFG.CELL, 0)
+    local extension = i >= CFG.BASE_CELLS
+    t:SetPoint("BOTTOMLEFT", strip, "BOTTOMLEFT", (extension and i - CFG.BASE_CELLS or i) * CFG.CELL,
+      extension and 78 or 0)
     noSnap(t); rgb(t, CFG.ANCHORS[i + 1] or { 0, 0, 0 }); cells[i] = t
   end
-  word(IDX.PROTOCOL, CFG.PROTOCOL_MAGIC)
   for i = 0, CFG.MAX_PLATES - 1 do
     local m = CreateFrame("Frame", nil, UIParent)
     m:SetIgnoreParentScale(true); m:SetScale(768 / physH); m:SetSize(CFG.MARK, CFG.MARK); m:SetFrameStrata("TOOLTIP")
@@ -218,7 +219,7 @@ local function build()
     b:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8"); b:SetStatusBarColor(fill[1] / 255, fill[2] / 255, fill[3] / 255, 1)
     local tex = b:GetStatusBarTexture(); if tex then noSnap(tex) end
     local bg = b:CreateTexture(nil, "BACKGROUND"); bg:SetAllPoints(b); noSnap(bg); rgb(bg, CFG.BAR_BG)
-    b:SetMinMaxValues(0, 1); b:SetValue(0); bars[k] = b
+    b:SetMinMaxValues(0, 1); b:SetValue(0); b:Hide(); bars[k] = b
   end
 end
 
@@ -331,13 +332,18 @@ local function actionSlotBits(slot, hasTarget)
   return v
 end
 
-local function paintActionBar(hasTarget, bonus)
-  local ab = C_ActionBar
-  local page = (ab and get(ab.GetActionBarPage)) or get(GetActionBarPage) or 1
-  local base = (bonus > 0) and (72 + (bonus - 1) * 12) or ((page - 1) * 12)
+local function actionIndex(v, lo, hi)
+  if type(v) == "number" and v >= lo and v <= hi and v == math.floor(v) then return v end
+end
+
+local function paintActionBar(hasTarget, page, bonus)
+  local base = bonus and ((bonus > 0 and 72 + (bonus - 1) * 12) or (page and (page - 1) * 12))
   for c = 0, 3 do
-    word(IDX.ACTION_BAR + c, actionSlotBits(base + c * 2 + 1, hasTarget) + actionSlotBits(base + c * 2 + 2, hasTarget) * 4096)
+    local bits = base and (actionSlotBits(base + c * 2 + 1, hasTarget)
+      + actionSlotBits(base + c * 2 + 2, hasTarget) * 4096) or 0
+    word(IDX.ACTION_BAR + c, bits)
   end
+  return base ~= nil
 end
 
 -- Nameplates (cells 40..82) --------------------------------------------------
@@ -392,9 +398,106 @@ local function frameOpen(frame, evFlag)
   return evFlag
 end
 
+local serial, generation = nil, 0
+local signature, pairedUnit, pairedGuid, pairedIndex, leaderSource
+local rosterEvent = false
+
+local function guidOf(unit)
+  local guid = get(UnitGUID, unit)
+  return (type(guid) == "string" and guid ~= "") and guid or nil
+end
+
+local function updateRoster()
+  local fallback, selected, leaderCount, found = nil, nil, 0, 0
+  local uncertain, unknownGuid = get(IsInRaid) == true, false
+  local guids, stamp, seen = {}, {}, {}
+  for i = 1, 4 do
+    local unit = "party" .. i
+    local guid = guidOf(unit)
+    if get(UnitExists, unit) == true then
+      local leader = get(UnitIsGroupLeader, unit)
+      found = found + 1
+      fallback = fallback or i
+      if type(leader) ~= "boolean" then uncertain = true end
+      if leader == true then selected, leaderCount = i, leaderCount + 1 end
+      stamp[i] = (guid or "?") .. (leader == true and "+" or "-")
+      guids[i] = guid
+      if guid and seen[guid] then uncertain = true end
+      if guid then seen[guid] = true else unknownGuid = true end
+    else
+      stamp[i] = ""
+    end
+  end
+  local num = get(GetNumSubgroupMembers)
+  if type(num) == "number" and num ~= found then uncertain = true end
+  local source = 0
+  if uncertain or leaderCount > 1 then
+    source, selected = 3, nil
+  elseif selected then
+    source = 1
+  elseif fallback then
+    source, selected = 2, fallback
+  end
+  local nextStamp = table.concat(stamp, ";") .. ":" .. source
+  if nextStamp ~= signature or rosterEvent and unknownGuid then
+    generation = (generation + 1) % 256
+    signature = nextStamp
+    NS.resetChat()
+  end
+  rosterEvent = false
+  pairedIndex, leaderSource = selected, source
+  pairedUnit, pairedGuid = selected and "party" .. selected, selected and guids[selected]
+end
+
+function NS.chatIdentities()
+  updateRoster()
+  return pairedGuid, guidOf("player")
+end
+
+local function paintLeader()
+  local info = leaderSource + (pairedIndex or 0) * 4 + generation * 32
+  if not pairedUnit then word(85, info); return end
+  local u, t = pairedUnit, pairedUnit .. "target"
+  local targetExists = get(UnitExists, t)
+  info = info + pairBits(get(UnitIsDead, u), 13) + pairBits(get(UnitIsGhost, u), 15)
+    + pairBits(get(UnitAffectingCombat, u), 17) + pairBits(targetExists, 19)
+  if pairedGuid then info = info + 2 ^ 21; word(86, hash24(pairedGuid)) end
+  feed(bars[4], function() return UnitHealthMax(u) end, function() return UnitHealth(u) end)
+  if targetExists == true then
+    local guid = guidOf(t)
+    if guid then info = info + 2 ^ 22; word(87, hash24(guid)) end
+    local facts = {get(UnitCanAttack, "player", t), get(UnitIsDead, t), get(UnitIsGhost, t),
+      get(UnitAffectingCombat, t), get(UnitIsPlayer, t), get(UnitIsTapDenied, t)}
+    local flags = 0
+    for i = 1, 6 do
+      if type(facts[i]) == "boolean" then
+        flags = flags + 2 ^ (i + 7) + (facts[i] and 2 ^ (i - 1) or 0)
+      end
+    end
+    word(88, flags)
+    feed(bars[5], function() return UnitHealthMax(t) end, function() return UnitHealth(t) end)
+  end
+  word(85, info)
+end
+
+local function editBits()
+  local active = get(ChatEdit_GetActiveWindow)
+  if active then return 3 end
+  local count = get(function() return NUM_CHAT_WINDOWS end)
+  local known = type(count) == "number" and count >= 1 and count <= 100 and count == math.floor(count)
+  for i = 1, known and count or 10 do
+    local box = _G["ChatFrame" .. i .. "EditBox"]
+    local visible = box and get(box.IsShown, box)
+    if visible == true then return 3 end
+    if visible ~= false then known = false end
+  end
+  return known and 2 or 0
+end
+
 local function paintFrame()
+  for i = 4, 102 do word(i, 0) end
+  for i = 1, #bars do bars[i]:Hide() end
   st.counter = (st.counter + 1) % CFG.TWO24
-  word(IDX.PROTOCOL, CFG.PROTOCOL_MAGIC); word(IDX.COUNTER, st.counter)
   local target, flags = get(UnitExists, "target") == true, 0
   local function flag(b, on) if on then flags = flags + 2 ^ b end end
   flag(0, get(UnitAffectingCombat, "player") == true); flag(1, target)
@@ -467,9 +570,10 @@ local function paintFrame()
   if type(submerged) ~= "boolean" then submerged = nil end
   if type(stealthed) ~= "boolean" then stealthed = nil end
   local form = clamp(get(GetShapeshiftForm), 0, 15)
-  local bonus = clamp((C_ActionBar and get(C_ActionBar.GetBonusBarOffset)) or get(GetBonusBarOffset), 0, 15)
+  local page = actionIndex((C_ActionBar and get(C_ActionBar.GetActionBarPage)) or get(GetActionBarPage), 1, 255)
+  local bonus = actionIndex((C_ActionBar and get(C_ActionBar.GetBonusBarOffset)) or get(GetBonusBarOffset), 0, 15)
   word(IDX.MOTION, pairBits(swimming, 0) + pairBits(falling, 2) + pairBits(submerged, 4) + pairBits(stealthed, 6)
-    + st.falls * 256 + st.lastFallSteps * 4096 + form * 65536 + bonus * 1048576)
+    + st.falls * 256 + st.lastFallSteps * 4096 + form * 65536 + (bonus or 0) * 1048576)
 
   local ev, br = st.kills + st.targetDeaths * 16, breath()
   if st.swingKnown then ev = ev + 256 + (st.swinging and 512 or 0) end
@@ -479,7 +583,23 @@ local function paintFrame()
   local popBits = (type(popShown) == "boolean") and (4194304 + (popShown and 8388608 or 0)) or 0
   word(IDX.COMBAT_IO, st.strikes + st.strikeOutcome * 64 + (st.strikeCrit and 512 or 0) + st.inHits * 1024 + st.inNature * 65536 + popBits)
 
-  paintActionBar(target, bonus)
+  local mapping = paintActionBar(target, page, bonus)
+  local meta2 = 0xCE0000 + editBits() + (page or 0) * 4 + (bonus and 1024 or 0) + (mapping and 2048 or 0)
+  word(85, generation * 32)
+  local rosterOK = pcall(updateRoster)
+  local leaderOK = rosterOK and pcall(paintLeader)
+  if leaderOK then meta2 = meta2 + 4096
+  else
+    word(85, generation * 32)
+    for i = 86, 88 do word(i, 0) end
+    bars[4]:Hide(); bars[5]:Hide()
+  end
+  if rosterOK and pcall(NS.paintChat, word) then meta2 = meta2 + 8192
+  else
+    NS.resetChat()
+    for i = 89, 101 do word(i, 0) end
+  end
+  word(83, serial); word(84, meta2)
   feed(bars[1], function() return UnitHealthMax("player") end, function() return UnitHealth("player") end)
   feed(bars[2], function() return UnitPowerMax("player") end, function() return UnitPower("player") end)
   if target then feed(bars[3], function() return UnitHealthMax("target") end, function() return UnitHealth("target") end) else bars[3]:Hide() end
@@ -488,6 +608,9 @@ local function paintFrame()
   if not okP then
     word(IDX.PLATE_COUNT, 0); for i = 0, CFG.MAX_PLATES - 1 do markers[i]:Hide() end; error("nameplates: " .. tostring(errP))
   end
+  word(IDX.COUNTER, st.counter)
+  word(102, st.counter)
+  word(IDX.PROTOCOL, CFG.PROTOCOL_MAGIC)
 end
 
 -- Event handlers & lifecycle -------------------------------------------------
@@ -554,11 +677,19 @@ f:SetScript("OnEvent", function(_, ev, ...)
   if ev == "PLAYER_TARGET_CHANGED" then st.castSeen = false return end
   if CFG.CAST_START[ev] then if (...) == "target" then st.castSeen = true end return end
   if CFG.CAST_END[ev] then if (...) == "target" then st.castSeen = false end return end
-  if ev ~= "PLAYER_LOGIN" then return end
+  if ev == "GROUP_ROSTER_UPDATE" then rosterEvent = true; return end
+  if ev ~= "PLAYER_LOGIN" or serial then return end
+  local previous = StateBridgeSDKLoadSerial
+  if type(previous) ~= "number" or previous ~= math.floor(previous) or previous < 0 or previous > CFG.FULL24 then
+    previous = 0
+  end
+  serial = previous % CFG.FULL24 + 1
+  StateBridgeSDKLoadSerial = serial
 
   st.swingKnown = true; build()
   -- Do NOT unregister UI_ERROR_MESSAGE from UIErrorsFrame; keep Blizzard error text visible.
   strip:SetScript("OnUpdate", function()
+    word(IDX.PROTOCOL, 0)
     local ok, err = pcall(paintFrame)
     if not ok then st.errors = st.errors + 1; if st.errors <= 3 then print("|cffff5555StateBridgeSDK: " .. tostring(err)) end end
   end)
@@ -566,6 +697,7 @@ f:SetScript("OnEvent", function(_, ev, ...)
 end)
 
 f:RegisterEvent("PLAYER_LOGIN"); f:RegisterEvent("UI_ERROR_MESSAGE")
+f:RegisterEvent("GROUP_ROSTER_UPDATE")
 do
   local castOk = pcall(f.RegisterEvent, f, "PLAYER_TARGET_CHANGED")
   for ev in pairs(CFG.CAST_START) do castOk = pcall(f.RegisterEvent, f, ev) and castOk end
@@ -583,6 +715,7 @@ end
 SLASH_STATEBRIDGESDK1 = "/sbsdk"
 SlashCmdList.STATEBRIDGESDK = function()
   print(("StateBridgeSDK %s: frame %d, %d errors"):format(VERSION, st.counter, st.errors))
+  print(("  dropped party messages: %d"):format(NS.chatDropped()))
   local shown = 0; for i = 0, CFG.MAX_PLATES - 1 do if markers[i] and markers[i]:IsShown() then shown = shown + 1 end end
   print(("  plates: %d markers shown%s"):format(shown, st.markErr and (" (pin err: " .. st.markErr .. ")") or ""))
 end

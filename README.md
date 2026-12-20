@@ -1,95 +1,79 @@
-# wow-sdk (v0.1)
+# wow-sdk 0.2 · StateBridgeSDK wire 2
 
-A class-agnostic, synchronous hardware abstraction layer (HAL) for **WoW: Forever** (`1.60.1`, Interface `16001`).
+A synchronous hardware abstraction layer for WoW: Forever (Interface 16001).
+Windows capture and decoding work while disarmed. The matching StateBridgeSDK
+addon paints 103 cells in a 664 × 86 px strip, five health and power bars, and
+optional nameplate markers. The package keeps its NumPy navigation and steering
+tools.
 
-- **Perception:** `StateBridgeSDK` addon renders an 83-cell pixel strip (`664 × 50 px`), 3 `StatusBar` widgets (`player.health_pct`, `player.power_pct`, `target.health_pct`), an 8-slot `C_ActionBar` watcher (`slots 1..8` across stances/bonus bars), and up to 10 screen nameplate markers.
-- **Actuation & Safety:** Win32 `SendInput` scan codes, focus/modifier guards, 30s perception grace, 20 keys/s rate limit, and a dedicated global **`Ctrl+0`** kill-key thread.
-- **Navigation:** Pure-numpy `NavMesh` A* + funnel + cliff/wall clearance (zero `cv2` at runtime), `Steering`, `MeshSteering`, and `Rounder` sidesteps.
+## Read observations
 
-## Install & Addon Setup
+Use Python 3.13+ and a matched Python package and addon from the same revision.
+Enable only that addon, restart the client for a new TOC, and check `/sbsdk`.
+The nominal minimum capture size is 668 × 90 px with margins. Verify actual
+scale and visibility in the game. The wire 1 SDK and legacy Spectre addon use
+different formats.
 
-```bash
-git clone https://github.com/revoo/wow-sdk.git
-cd wow-sdk
-uv sync
-uv run python -m wow_sdk install-addon --wow-dir "C:\Program Files (x86)\World of Warcraft\_forever_"
+```powershell
+uv sync --locked
+uv run python -m wow_sdk inspect
 ```
-
-1. Fully restart WoW: Forever after first-time addon install (a new `.toc` requires a client restart; later Lua edits only need `/reload`).
-2. Enable **StateBridgeSDK** on the AddOns screen, log in, and confirm `/sbsdk` prints `frame > 0, 0 errors`.
-3. Inspect live state at 5 Hz:
-   ```bash
-   uv run python -m wow_sdk inspect
-   ```
-4. Test walking to a nearby point (focus WoW, press Enter, press **`Ctrl+0`** to abort anytime):
-   ```bash
-   uv run python -m wow_sdk test-walk <north> <west>
-   ```
-
-## Important In-Game Notes
-
-- **World coordinates are `(north, west)`:** `player.world_x` is yards north, `player.world_y` is yards west, and `facing` is radians counter-clockwise from north (`0..2π`). `UnitPosition` Z is always `0` on Forever.
-- **Melee `0–0 yd` spells lie on range checks:** WoW reports `in_range = True` at *any* distance for `0–0 yd` abilities. Place a true `5 yd` melee skill or ranged spell on slots `1..8` for accurate `ActionSlot.range_state`.
-
-## Quickstart Example Bot
 
 ```python
 from wow_sdk import WowSDK
 
-with WowSDK(navmesh_dir="runs/navmesh") as bot:
-    bot.arm()
-    patrol = [(-10500.0, 1020.0), (-10440.0, 1085.0)]
-    wp = 0
-    walker = bot.walker_to(patrol[wp])
-
-    while bot.running:
-        s = bot.state()
-        if s is None or not s.is_fresh(bot.clock.mono_ns()):
-            bot.release_all()
-        elif s.player.in_combat:
-            bot.set_held_keys(set())
-            if s.slot(2).ready:
-                bot.tap("2")
-        else:
-            if walker.arrived(s):
-                wp = (wp + 1) % len(patrol)
-                walker = bot.walker_to(patrol[wp])
-            bot.set_held_keys(walker.keys(s, bot.now_s()))
-        bot.sleep_tick(20.0)
+with WowSDK() as bot:
+    if bot.wait_until(lambda state: True):
+        state = bot.state()
+        if state is not None and state.is_fresh(bot.clock.mono_ns()):
+            print(state.target.name, state.slot(1).ready, state.leader)
+    print(bot.party_messages())
 ```
 
-## Examples (`examples/`)
+`party_messages()` drains immutable records once for one consumer.
+`recent_party_messages()` provides bounded copies for observers. Party lead and
+first-member fallback are observations. Full GUIDs are compared in Lua, with
+nullable results for the paired member and own echo. A six-character hash is
+only a display hint. Chat can drop messages, and truncated text carries a flag.
+`status()` reports protocol progress, age, input refusals, and losses.
 
-- **[`examples/bot_skeleton.py`](examples/bot_skeleton.py):** Verbose copy-and-build starter template with `# ADD ... HERE` placeholders and exhaustive per-section field/primitive cheat-sheets (combat, targeting mobs/NPCs, UI/vendors, looting/skinning, resting/buffs, death, patrol).
-- **[`examples/patrol_and_fight.py`](examples/patrol_and_fight.py):** Complete, heavily commented Patrol → Pull/Fight → Loot → Rest FSM showing nameplate filtering, sequence counters, and navmesh recovery.
+## Input and cleanup
 
-```bash
-# Headless dry-run of the full study-aid example (no WoW needed):
-uv run python examples/patrol_and_fight.py --demo
+A standalone consumer must opt into `WowSDK(live=True)`, focus a uniquely
+verified WoW: Forever window, and explicitly call `arm()`. Check `armed` after it.
+The first advancing observation pair, known-closed edit boxes, released
+modifiers, and healthy Ctrl+0 registration are required. Compatibility change
+from 0.1: focus loss, stale or missing state, and chat faults disarm. Recovery
+requires a new arm. A title override is for capture only.
 
-# Live on Windows:
-uv run python examples/patrol_and_fight.py --navmesh-dir runs/navmesh
-uv run python examples/bot_skeleton.py --navmesh-dir runs/navmesh
-```
+`tap("1")` returns true when down and up are delivered at the OS boundary.
+A later cast counter is a separate observation. `set_held_keys()` replaces the
+requested holds. The budget is 20 new downs per sliding second, including taps.
+Release remains available across faults. Ctrl+0 disarms and attempts to release
+every key, even during blocked application work. Cleanup cannot cancel native
+follow or recover from forced termination.
 
-## Documentation
+Bindings and key-to-action mappings live with the caller. Wire 2 reports
+`action_page`, `bonus_offset_known` and `action_bar_valid`. A slot's `ready`
+covers cooldown and resource usability. Treat unavailable mapping separately
+from an empty slot. Position is (north, west); facing is radians CCW from north.
 
-- **[`docs/WOW_SDK_MANUAL.html`](docs/WOW_SDK_MANUAL.html):** Interactive API manual and reference.
-- **[`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md):** Architecture, StateBridge v1.0 wire protocol, and milestone specs.
-- **[`docs/GAMEDATA_FINDINGS.md`](docs/GAMEDATA_FINDINGS.md):** WoW: Forever (`16001`) API and secret-value notes.
+## Examples and tests
 
-## Repository Layout
+`examples/bot_skeleton.py` and `examples/patrol_and_fight.py` retain the SDK's
+study examples. Their normal entry point inspects state. The patrol example's
+`--demo` records key transitions in memory. A separate public, offline read
+example is available with `uv run python -m examples.read_observation`.
 
-- `wow_sdk/` — Core Python HAL package (`WowSDK`, `StateBridgeWorker`, `WindowCaptureSource`, `NavMesh`, `Clearance`, `LiveActuator`/`FakeActuator`, `Interlocks`, `Steering`/`Rounder`, CLI).
-- `addon/StateBridgeSDK/` — In-game Lua addon (`StateBridgeSDK.toc`, `StateBridgeSDK.lua`).
-- `examples/` — Starter template (`bot_skeleton.py`) and study-aid FSM (`patrol_and_fight.py`).
-- `tests/` — Automated unit, Lua VM (`lupa`), navmesh, interlock, walker, and example-bot tests.
-- `docs/` — Manual, implementation plan, and WoW: Forever API notes.
-
-## Development & Tests
-
-```bash
-uv run pytest -v
+```powershell
+uv run pytest
 uv run ruff check wow_sdk examples tests
-uv run mypy wow_sdk examples tests
+uv run mypy wow_sdk examples
 ```
+
+See the [interactive manual](docs/WOW_SDK_MANUAL.html) and
+[original implementation plan](docs/IMPLEMENTATION_PLAN.md). Wire 2 has been
+checked with rendered Lua fixtures. Actual Windows capture, registration and
+game visibility need commissioning. To roll back, stop capture and release
+keys, restore both the previous Python package and its matching addon, then
+verify version and counter progress with input disabled.

@@ -1,15 +1,17 @@
-"""StateBridge SDK v1.0 pixel-strip decoder, synthetic renderer, and background worker."""
+"""StateBridge SDK wire 2 pixel-strip decoder, synthetic renderer, and background worker."""
 
 from __future__ import annotations
 
 import logging
 import math
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import numpy as np
 
+from .chatlink import PartyMessages
 from .clock import Clock
 from .slot import Latest
 from .types import (
@@ -17,6 +19,8 @@ from .types import (
     CdState,
     CombatEvents,
     GameState,
+    LeaderState,
+    LeaderTarget,
     MotionState,
     Plate,
     PlayerState,
@@ -30,13 +34,13 @@ logger = logging.getLogger(__name__)
 CELL, MARGIN, BAR_W, BAR_H, BAR_GAP = 8, 4, 500, 10, 4
 BAR_PITCH = BAR_H + BAR_GAP
 MARK, MARK_STRIDE, MARK_TOL = 8, 3, 3
-MAX_PLATES, PLATE_CELLS, NAME_CELLS, N_CELLS = 10, 3, 11, 83
-STRIP_W = N_CELLS * CELL  # 664 px
-STRIP_H = CELL + 3 * BAR_PITCH  # 50 px
+MAX_PLATES, PLATE_CELLS, NAME_CELLS = 10, 3, 11
+BASE_CELLS, N_CELLS, EXT_Y = 83, 103, 78
+STRIP_W, STRIP_H = BASE_CELLS * CELL, EXT_Y + CELL
 SEARCH_W, SEARCH_H = max(STRIP_W, BAR_W) + 160, STRIP_H + 160
 
-ANCHORS: list[tuple[int, int, int]] = [(255, 0, 255), (255, 255, 0), (0, 128, 255)]
-PROTOCOL_MAGIC = 0x534401
+ANCHORS: list[tuple[int, int, int]] = [(255, 0, 255), (255, 255, 0), (0, 255, 128)]
+PROTOCOL_MAGIC = 0x534402
 BAR_BG = (48, 0, 96)
 
 
@@ -50,6 +54,8 @@ class BarSpec:
 BARS = [
     BarSpec("player", "health_pct", (0, 255, 0)), BarSpec("player", "power_pct", (255, 255, 0)),
     BarSpec("target", "health_pct", (255, 0, 0)),
+    BarSpec("leader", "health_pct", (0, 255, 255)),
+    BarSpec("leader_target", "health_pct", (255, 128, 0)),
 ]
 
 # Cell indices (0..82)
@@ -59,6 +65,13 @@ XP, XP_MAX, MONEY_LO, MONEY_HI = 15, 16, 17, 18
 TARGET_NAME, TARGET_GUID, TARGET_NPC_ID, TARGET_META = 19, 30, 31, 32
 MOTION, EVENTS, COMBAT_IO, ACTION_BAR = 33, 34, 35, 36
 PLATE_COUNT, PLATES, PLATE_NAME_GUID, PLATE_NAME = 40, 41, 71, 72
+
+SESSION, META, LEADER, LEADER_GUID, LEADER_TARGET_GUID, LEADER_TARGET_FLAGS = range(83, 89)
+CHAT_START, COMMIT = 89, 102
+META_TAG, CHAT_TAG = 0xCE0000, 0xCB0000
+LEADER_SOURCES: tuple[Literal["absent", "party_leader", "first_party_member", "ambiguous"], ...] = (
+    "absent", "party_leader", "first_party_member", "ambiguous",
+)
 
 # FLAGS bits (0..23)
 (
@@ -99,6 +112,8 @@ def guid_hash(guid: str) -> str:
 
 
 def cell_rect(origin: tuple[int, int], index: int) -> tuple[int, int, int, int]:
+    if index >= BASE_CELLS:
+        return origin[0] + (index - BASE_CELLS) * CELL, origin[1] - EXT_Y, CELL, CELL
     return origin[0] + index * CELL, origin[1], CELL, CELL
 
 
@@ -247,9 +262,52 @@ def place(img_bgr: np.ndarray, state: GameState) -> GameState:
 def decode(
     words: list[int], bars: dict[str, float | None], *, t_mono_ns: int = 0, frame_id: int = 0
 ) -> GameState | None:
-    """Decode 83 24-bit words and 3 status-bar fills into a GameState. None on protocol mismatch."""
-    if len(words) < N_CELLS or words[PROTOCOL] != PROTOCOL_MAGIC:
+    """Decode the committed wire envelope and optional observations."""
+    if (len(words) != N_CELLS or words[PROTOCOL] != PROTOCOL_MAGIC
+            or not 0 < words[SESSION] <= FULL24 or words[COMMIT] != words[COUNTER] or t_mono_ns < 0):
         return None
+    ext = words[META]
+    if ext & 0xFFC000 != META_TAG or ext & 3 == 1:
+        return None
+    page = (ext >> 2 & 255) or None
+    bonus_known, bar_valid = bool(ext & 1024), bool(ext & 2048)
+    bonus = words[MOTION] >> 20 & 15
+    if ((not bonus_known and bonus)
+            or bar_valid != (bonus_known and (bonus > 0 or page is not None))
+            or (not bar_valid and any(words[ACTION_BAR:ACTION_BAR + 4]))):
+        return None
+    chat_valid = bool(ext & 8192)
+    if chat_valid and words[CHAT_START] & 0xFFE000 != CHAT_TAG:
+        return None
+
+    leader_valid = bool(ext & 4096)
+    info = words[LEADER]
+    source_index, party_index, generation = info & 3, info >> 2 & 7, info >> 5 & 255
+    if leader_valid and (info & 0x800000
+            or (source_index in (1, 2) and not 1 <= party_index <= 4)
+            or (source_index in (0, 3) and (party_index or info >> 13))):
+        return None
+    source = LEADER_SOURCES[source_index] if leader_valid else None
+    leader = None
+    if source in ("party_leader", "first_party_member"):
+        selected_target = _pair(info, 19, 20)
+        leader_target = None
+        if selected_target:
+            target_flags = words[LEADER_TARGET_FLAGS]
+            if target_flags & ~0x3F3F:
+                return None
+            attackable, dead, ghost, combat, player_flag, tapped = (
+                _pair(target_flags, i + 8, i) for i in range(6)
+            )
+            leader_target = LeaderTarget(
+                f"{words[LEADER_TARGET_GUID]:06x}" if info & (1 << 22) else None,
+                bars.get("leader_target.health_pct"), attackable, dead, ghost, combat, player_flag, tapped,
+            )
+        leader = LeaderState(
+            source, party_index, f"{words[LEADER_GUID]:06x}" if info & (1 << 21) else None,
+            _pair(info, 13, 14), _pair(info, 15, 16), _pair(info, 17, 18),
+            bars.get("leader.health_pct"), selected_target, leader_target,
+        )
     flags, small, pw = words[FLAGS], words[SMALL], words[POWER_MAX]
     meta, mot, ev, cio = words[TARGET_META], words[MOTION], words[EVENTS], words[COMBAT_IO]
     bit = lambda i: bool(flags >> i & 1)  # noqa: E731
@@ -313,11 +371,17 @@ def decode(
         player=player, target=t_state, motion=motion, events=events, action_slots=slots,
         plates=plates, plates_total=words[PLATE_COUNT],
         plate_name=(f"{p_guid:06x}", p_name) if p_guid and p_name else None,
+        session=words[SESSION], chat_edit_open=_pair(ext, 1, 0), action_page=page,
+        bonus_offset_known=bonus_known, action_bar_valid=bar_valid,
+        leader_sample_valid=leader_valid, leader_source=source, roster_generation=generation,
+        leader=leader, chat_transport_valid=chat_valid,
     )
 
 
 def locate(img_bgr: np.ndarray, tol: int = 24) -> tuple[int, int] | None:
     """Find cell 0's top-left pixel by the 3-cell anchor sequence in the bottom-left ROI."""
+    if not _in_bounds(img_bgr, (0, EXT_Y)):
+        return None
     h, w = img_bgr.shape[:2]
     y0, x1 = max(0, h - SEARCH_H), min(w, SEARCH_W)
     roi = img_bgr[y0:h, 0:x1]
@@ -327,22 +391,34 @@ def locate(img_bgr: np.ndarray, tol: int = 24) -> tuple[int, int] | None:
         if (x > 0 and first[ry, x - 1]) or (ry > 0 and first[ry - 1, x]):
             continue
         y = y0 + ry
-        if x + N_CELLS * CELL <= w and y + CELL <= h and anchors_ok(img_bgr, (x, y), tol):
+        if anchors_ok(img_bgr, (x, y), tol):
             return x, y
     return None
 
 
+def _in_bounds(img_bgr: np.ndarray, origin: tuple[int, int]) -> bool:
+    if img_bgr.ndim != 3 or img_bgr.shape[2] < 3:
+        return False
+    x, y = origin
+    h, w = img_bgr.shape[:2]
+    return 0 <= x <= w - STRIP_W and EXT_Y <= y <= h - CELL
+
+
 def anchors_ok(img_bgr: np.ndarray, origin: tuple[int, int], tol: int = 2) -> bool:
+    if not _in_bounds(img_bgr, origin):
+        return False
     return all((np.abs(_rgb(img_bgr, *cell_rect(origin, i)) - np.array(c)) <= tol).all() for i, c in enumerate(ANCHORS))
 
 
 def read_words(img_bgr: np.ndarray, origin: tuple[int, int]) -> list[int]:
+    if not _in_bounds(img_bgr, origin):
+        return []
     return [_word(_rgb(img_bgr, *cell_rect(origin, i))) for i in range(N_CELLS)]
 
 
 def read_bar(img_bgr: np.ndarray, origin: tuple[int, int], k: int, tol: int = 16) -> float | None:
     x, y, w, h = bar_rect(origin, k)
-    if y < 0 or x + w > img_bgr.shape[1]:
+    if y < 0 or x < 0 or x + w > img_bgr.shape[1] or y + h > img_bgr.shape[0]:
         return None
     row = img_bgr[y + h // 2, x : x + w]
     fill, bg = _near(row, BARS[k].fill, tol), _near(row, BAR_BG, tol)
@@ -362,12 +438,35 @@ def read(img_bgr: np.ndarray, origin: tuple[int, int], *, t_mono_ns: int = 0, fr
 
 
 def encode(state: GameState) -> list[int]:
-    """Encode a GameState back into 83 24-bit words for synthetic rendering and round-trip tests."""
+    """Encode a wire 2 test strip. Tests inject party data as raw words."""
     p, t, m, ev = state.player, state.target, state.motion, state.events
     w = [0] * N_CELLS
     for i, c in enumerate(ANCHORS):
         w[i] = c[0] | (c[1] << 8) | (c[2] << 16)
     w[PROTOCOL], w[COUNTER] = PROTOCOL_MAGIC, state.counter & FULL24
+    w[SESSION], w[COMMIT] = state.session, w[COUNTER]
+    w[META] = (META_TAG | _pair_bits(state.chat_edit_open, 1, 0) | ((state.action_page or 0) << 2)
+               | (int(state.bonus_offset_known) << 10) | (int(state.action_bar_valid) << 11)
+               | (int(state.leader_sample_valid) << 12) | (int(state.chat_transport_valid) << 13))
+    w[LEADER] = (state.roster_generation or 0) << 5
+    if state.leader_source is not None:
+        w[LEADER] |= LEADER_SOURCES.index(state.leader_source)
+    if (leader := state.leader) is not None:
+        w[LEADER] |= (LEADER_SOURCES.index(leader.source) | (leader.party_index << 2)
+                      | _pair_bits(leader.dead, 13, 14) | _pair_bits(leader.ghost, 15, 16)
+                      | _pair_bits(leader.in_combat, 17, 18) | _pair_bits(leader.target_exists, 19, 20))
+        if leader.guid is not None:
+            w[LEADER] |= 1 << 21
+            w[LEADER_GUID] = int(leader.guid, 16)
+        if (paired_target := leader.target) is not None:
+            if paired_target.guid is not None:
+                w[LEADER] |= 1 << 22
+                w[LEADER_TARGET_GUID] = int(paired_target.guid, 16)
+            facts = (paired_target.attackable, paired_target.dead, paired_target.ghost,
+                     paired_target.in_combat, paired_target.player, paired_target.tapped)
+            w[LEADER_TARGET_FLAGS] = sum(_pair_bits(value, i + 8, i) for i, value in enumerate(facts))
+    if state.chat_transport_valid:
+        w[CHAT_START] = CHAT_TAG
     bits = [
         p.in_combat, t.exists, p.dead, p.ghost, bool(t.dead) if t.exists else False,
         bool(t.attackable) if t.exists else False, p.map_id is not None,
@@ -404,7 +503,8 @@ def encode(state: GameState) -> list[int]:
     w[MOTION] = (_pair_bits(m.swimming, 0, 1) | _pair_bits(m.falling, 2, 3) | _pair_bits(m.submerged, 4, 5)
                  | _pair_bits(m.stealthed, 6, 7) | ((m.falls_seq & 15) << 8)
                  | (min(15, round(m.last_fall_s / FALL_STEP_S)) << 12)
-                 | ((p.shapeshift_form & 15) << 16) | ((p.bonus_bar_offset & 15) << 20))
+                 | ((p.shapeshift_form & 15) << 16)
+                 | (((p.bonus_bar_offset if state.bonus_offset_known else 0) & 15) << 20))
     br = (1 << 10) | (min(31, math.ceil(ev.breath_s / 2)) << 11) if ev.breath_s is not None else 0
     w[EVENTS] = ((ev.kills_seq & 15) | ((ev.target_deaths_seq & 15) << 4) | _pair_bits(ev.swinging, 8, 9)
                  | br | ((ev.casts_ok_seq & 15) << 16) | ((ev.casts_failed_seq & 15) << 20))
@@ -412,7 +512,7 @@ def encode(state: GameState) -> list[int]:
     w[COMBAT_IO] = ((ev.strikes_seq & 63) | ((out_idx & 7) << 6) | ((1 << 9) if ev.strike_crit else 0)
                     | ((ev.incoming_hits_seq & 63) << 10) | ((ev.incoming_nature_seq & 63) << 16)
                     | _pair_bits(p.popup_shown, 22, 23))
-    slots = list(state.action_slots[:8])
+    slots = list(state.action_slots[:8]) if state.action_bar_valid else []
     while len(slots) < 8:
         slots.append(ActionSlot(len(slots) + 1, False, None, None, None, "none", False, False, False))
     for k in range(4):
@@ -427,8 +527,10 @@ def encode(state: GameState) -> list[int]:
 
 
 def render(img_bgr: np.ndarray, state: GameState, margin: int = MARGIN) -> tuple[int, int]:
-    """Paint the 83-cell strip, 3 status bars, and plate markers into `img_bgr`. Returns strip origin."""
+    """Paint the wire 2 strip and plate markers into `img_bgr`. Returns strip origin."""
     origin = (margin, img_bgr.shape[0] - margin - CELL)
+    if not _in_bounds(img_bgr, origin):
+        raise ValueError("image too small for StateBridgeSDK wire 2")
 
     def fill(rect: tuple[int, int, int, int], rgb: tuple[int, int, int]) -> None:
         x, y, ww, hh = rect
@@ -437,9 +539,13 @@ def render(img_bgr: np.ndarray, state: GameState, margin: int = MARGIN) -> tuple
     for i, v in enumerate(encode(state)):
         fill(cell_rect(origin, i), (v & 255, (v >> 8) & 255, (v >> 16) & 255))
     target_hp = state.target.health_pct if state.target.exists else None
-    bar_vals = [state.player.health_pct, state.player.power_pct, target_hp]
+    leader = state.leader if state.leader_sample_valid else None
+    bar_vals = [state.player.health_pct, state.player.power_pct, target_hp,
+                leader.health_pct if leader else None,
+                leader.target.health_pct if leader and leader.target else None]
     for k, b in enumerate(BARS):
         f = bar_vals[k]
+        fill(bar_rect(origin, k), (0, 0, 0))
         if f is not None:
             x, y, ww, hh = bar_rect(origin, k)
             fill((x, y, ww, hh), BAR_BG)
@@ -457,8 +563,23 @@ class StateBridgeWorker:
     def __init__(self, frames: Latest[Any], states: Latest[GameState], clock: Clock, *, max_names: int = 512) -> None:
         self.frames, self.states, self.clock, self.max_names = frames, states, clock, max_names
         self._names: dict[str, str] = {}
+        self._name_session: int | None = None
         self._origin: tuple[int, int] | None = None
         self._stop = threading.Event()
+        self.messages = PartyMessages()
+        self.advanced = False
+        self.last_good: GameState | None = None
+        self.losses = 0
+        self.epoch = 0
+        self.fault: Literal["no_observation", "decode_loss", "stale_perception"] | None = "no_observation"
+        self._identity: object = None
+        self._last_id: int | None = None
+        self._counter: int | None = None
+        self._session: int | None = None
+        self._chat_words: tuple[int, ...] = ()
+        self._seen_ver = 0
+        self.on_invalidated: Callable[[], None] | None = None
+        self.publish_lock = threading.RLock()
         self._thread: threading.Thread | None = None
 
     def _remember_name(self, guid: str | None, name: str | None) -> None:
@@ -471,16 +592,24 @@ class StateBridgeWorker:
 
     def decode_frame(self, frame: FrameLike) -> GameState | None:
         img = frame.image
-        s = read(img, self._origin, t_mono_ns=frame.t_glass_ns, frame_id=frame.frame_id) if self._origin else None
-        if s is None:
+        origin = self._origin
+        if origin is not None and not anchors_ok(img, origin):
+            origin = None
+        if origin is None:
             origin = locate(img)
-            if origin is None:
-                self._origin = None
-                return None
-            self._origin = origin
-            s = read(img, origin, t_mono_ns=frame.t_glass_ns, frame_id=frame.frame_id)
-        if s is None:
+        self._origin = origin
+        if origin is None or not anchors_ok(img, origin):
             return None
+        words = read_words(img, origin)
+        bars = {f"{b.subject}.{b.attribute}": read_bar(img, origin, k) for k, b in enumerate(BARS)}
+        s = decode(words, bars, t_mono_ns=frame.t_glass_ns, frame_id=frame.frame_id)
+        if s is None:
+            self._origin = None
+            return None
+        self._chat_words = tuple(words[CHAT_START:COMMIT])
+        if self._name_session != s.session or (self._counter is not None and self._backward(s.counter)):
+            self._names.clear()
+        self._name_session = s.session
         s = place(img, s)
         if s.plate_name is not None:
             self._remember_name(s.plate_name[0], s.plate_name[1])
@@ -490,24 +619,91 @@ class StateBridgeWorker:
             s = replace(s, plates=tuple(replace(p, name=self._names.get(p.guid or "")) for p in s.plates))
         return s
 
+    def matches_capture(self, identity: object) -> bool:
+        return identity is not None and self._identity == identity
+
+    def _backward(self, counter: int) -> bool:
+        return self._counter is not None and (counter - self._counter) & FULL24 >= 1 << 23
+
+    def _invalidate(
+        self, fault: Literal["no_observation", "decode_loss", "stale_perception"],
+        *, reset: bool = False,
+    ) -> None:
+        with self.publish_lock:
+            if self.fault is None:
+                self.losses += 1
+            self.fault = fault
+            self.advanced = False
+            self.states.clear()
+            self.messages.invalidate(reset=reset)
+            if reset:
+                self._counter = self._session = self._last_id = None
+                self._identity = None
+                self._names.clear()
+                self._origin = None
+                self.epoch += 1
+            if self.on_invalidated is not None:
+                self.on_invalidated()
+
+    def _process(self, frame: FrameLike) -> None:
+        identity = getattr(frame, "capture_identity", None)
+        if self._last_id is not None and (frame.frame_id <= self._last_id or identity != self._identity):
+            self._invalidate("no_observation", reset=True)
+        self._last_id, self._identity = frame.frame_id, identity
+        now = self.clock.mono_ns()
+        if not 0 <= now - frame.t_glass_ns <= 1_500_000_000:
+            self._invalidate("stale_perception")
+            return
+        if self.fault is None and self.last_good is not None and not self.last_good.is_fresh(now):
+            self._invalidate("stale_perception")
+        state = self.decode_frame(frame)
+        if state is None:
+            self._invalidate("decode_loss")
+            return
+        previous = self._counter
+        if self._session is not None and (state.session != self._session or self._backward(state.counter)):
+            self._invalidate("no_observation", reset=True)
+            self._last_id, self._identity = frame.frame_id, identity
+            previous = None
+        if previous == state.counter:
+            if self.last_good is not None and not self.last_good.is_fresh(now):
+                self._invalidate("stale_perception")
+            return
+        with self.publish_lock:
+            self.advanced = self.fault is None
+            self.fault = None
+            self.last_good = state
+            self._counter, self._session = state.counter, state.session
+            if state.chat_transport_valid and state.leader_sample_valid and state.roster_generation is not None:
+                self.messages.feed(self._chat_words, state.session, state.roster_generation, frame.t_glass_ns)
+            else:
+                self.messages.invalidate()
+        self.states.put(state)
+
     def _run(self) -> None:
-        ver = 0
+        ver = self._seen_ver
         while not self._stop.is_set():
-            got = self.frames.wait_newer(ver, timeout=0.1)
+            got = self.frames.wait_newer(ver, timeout=0.05)
             if got is None:
+                now = self.clock.mono_ns()
+                self.messages.expire(now)
+                if self.fault is None and self.last_good is not None and not self.last_good.is_fresh(now):
+                    self._invalidate("stale_perception")
                 continue
             ver, frame = got
+            if self._stop.is_set():
+                break
             try:
-                state = self.decode_frame(frame)
+                self._process(frame)
             except Exception:
-                logger.exception("StateBridgeWorker decode error")
-                continue
-            if state is not None:
-                self.states.put(state)
+                self._invalidate("decode_loss")
+                logger.warning("StateBridge frame decode failed")
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
+        self._invalidate("no_observation", reset=True)
+        self._seen_ver = self.frames.get()[0]
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="statebridge-decoder", daemon=True)
         self._thread.start()
@@ -516,7 +712,10 @@ class StateBridgeWorker:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+            if self._thread.is_alive():
+                raise RuntimeError("decoder did not stop")
             self._thread = None
+        self._invalidate("no_observation", reset=True)
 
 
 StateBridgeDecoder = StateBridgeWorker

@@ -103,6 +103,7 @@ def _state(
         plates=(),
         plates_total=0,
         plate_name=None,
+        chat_edit_open=False,
     )
 
 
@@ -132,7 +133,7 @@ def test_headless_worker_loop_and_latest_frame(tmp_path: Path) -> None:
         route = bot.find_path((10.0, 50.0))
         assert isinstance(route, Route) and route.length_yd > 80.0
 
-        # Tap & held keys under arm/disarm and soft focus pause
+        # Tap and held keys under arm and disarm
         assert bot.tap("2") is False  # disarmed
         bot.arm()
         assert bot.running is True
@@ -146,11 +147,11 @@ def test_headless_worker_loop_and_latest_frame(tmp_path: Path) -> None:
         assert act.held == {"w"}
         assert len(bot.interlocks.keys) == keys_before_release
 
-        # Lost focus -> releases held keys cleanly, stays armed
+        # Lost focus releases held keys and requires rearm
         act.is_focused = False
         assert bot.set_held_keys({"w"}) is False
         assert act.held == set()
-        assert bot.armed is True
+        assert not bot.armed
 
         # Disarm -> running becomes False
         bot.disarm("done")
@@ -161,7 +162,6 @@ def test_walk_to_arrived_interrupted_timeout_and_no_pos(monkeypatch: pytest.Monk
     clock = ManualClock(mono_ns=10_000_000_000)
     act = FakeActuator()
     bot = WowSDK(actuator=act, clock=clock)
-    bot.arm()
 
     pos_x = [0.0]
     orig_sleep = bot.sleep_tick
@@ -173,6 +173,7 @@ def test_walk_to_arrived_interrupted_timeout_and_no_pos(monkeypatch: pytest.Monk
         return res
 
     bot.state_slot.put(_state(clock.mono_ns(), x=0.0, y=0.0, facing=0.0))
+    bot.arm()
     monkeypatch.setattr(bot, "sleep_tick", advancing_sleep)
     assert bot.walk_to((5.0, 0.0), arrive_yd=2.0, use_mesh=False) == "arrived"
     assert act.held == set()
@@ -200,7 +201,6 @@ def test_walk_to_stuck_exhausts_sidesteps(monkeypatch: pytest.MonkeyPatch) -> No
     clock = ManualClock(mono_ns=5_000_000_000)
     act = FakeActuator()
     bot = WowSDK(actuator=act, clock=clock)
-    bot.arm()
 
     orig_sleep = bot.sleep_tick
     facing = [0.0]
@@ -214,6 +214,7 @@ def test_walk_to_stuck_exhausts_sidesteps(monkeypatch: pytest.MonkeyPatch) -> No
         return res
 
     bot.state_slot.put(_state(clock.mono_ns(), x=0.0, y=0.0, facing=0.0))
+    bot.arm()
     monkeypatch.setattr(bot, "sleep_tick", blocked_sleep)
     assert bot.walk_to((100.0, 0.0), use_mesh=False, sidesteps=2, timeout_s=20.0) == "stuck"
     assert act.held == set()
@@ -245,11 +246,10 @@ def test_cli_install_addon(tmp_path: Path) -> None:
     assert install_addon(wow_dir) == 0
 
 
-def test_walk_to_soft_pause_does_not_trip_stuck(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_walk_to_focus_loss_requires_rearm(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = ManualClock(mono_ns=1_000_000_000)
     act = FakeActuator(focused=True)
     bot = WowSDK(actuator=act, clock=clock)
-    bot.arm()
 
     orig_sleep = bot.sleep_tick
     ticks, pos_x = [0], [0.0]
@@ -257,21 +257,21 @@ def test_walk_to_soft_pause_does_not_trip_stuck(monkeypatch: pytest.MonkeyPatch)
     def pause_then_move_sleep(hz: float = 20.0) -> float:
         res = orig_sleep(hz)
         ticks[0] += 1
-        if ticks[0] < 5:
-            pos_x[0] += 0.1  # < 1 yd so Progress.since is already armed
-        elif ticks[0] == 5:
+        if ticks[0] == 1:
             act.is_focused = False
-        elif ticks[0] < 65:
-            assert act.held == set()  # released immediately during 3.0s soft pause (> STUCK_S=2.0s)
-        elif ticks[0] == 65:
-            act.is_focused = True
         elif "w" in act.held:
             pos_x[0] += 1.0
         bot.state_slot.put(_state(clock.mono_ns(), x=pos_x[0], y=0.0, facing=0.0))
         return res
 
     bot.state_slot.put(_state(clock.mono_ns(), x=0.0, y=0.0, facing=0.0))
+    bot.arm()
     monkeypatch.setattr(bot, "sleep_tick", pause_then_move_sleep)
+    assert bot.walk_to((10.0, 0.0), arrive_yd=2.0, use_mesh=False, sidesteps=0, timeout_s=10.0) == "disarmed"
+    assert not act.held
+    act.is_focused = True
+    assert not bot.tap("1")
+    bot.arm()
     assert bot.walk_to((10.0, 0.0), arrive_yd=2.0, use_mesh=False, sidesteps=0, timeout_s=10.0) == "arrived"
     assert act.held == set()
 
@@ -281,7 +281,6 @@ def test_walk_to_upgrades_to_navmesh_after_async_load(tmp_path: Path, monkeypatc
     clock = ManualClock(mono_ns=2_000_000_000)
     act = FakeActuator(focused=True)
     bot = WowSDK(navmesh_dir=tmp_path, actuator=act, clock=clock)
-    bot.arm()
 
     orig_sleep = bot.sleep_tick
     seen_after_load: list[set[str]] = []
@@ -300,6 +299,7 @@ def test_walk_to_upgrades_to_navmesh_after_async_load(tmp_path: Path, monkeypatc
         return res
 
     bot.state_slot.put(_state(clock.mono_ns(), x=10.0, y=10.0, facing=0.0, map_id=1433))
+    bot.arm()
     monkeypatch.setattr(bot, "sleep_tick", sync_sleep)
     res = bot.walk_to(
         (10.0, 50.0),
@@ -312,3 +312,53 @@ def test_walk_to_upgrades_to_navmesh_after_async_load(tmp_path: Path, monkeypatc
     # to walking north ("w") around the corridor corner.
     assert seen_after_load == [{"w"}]
 
+
+def test_dispatch_budget_fault_and_dry_run(monkeypatch) -> None:
+    # Mock a Windows capture construction without starting any capture or Windows hotkeys.
+    from wow_sdk import bot as bot_module
+    from wow_sdk.capture import WindowCaptureSource
+
+    clock = ManualClock()
+    act = FakeActuator()
+    bot = WowSDK(actuator=act, clock=clock)
+    bot.state_slot.put(_state(clock.mono_ns(), x=0, y=0, facing=0))
+    bot.arm()
+    for _ in range(19):
+        assert bot.tap("1")
+    assert not bot.set_held_keys({"a", "w"})
+    assert bot.status().last_refusal == "rate_limit"
+    assert len(act.pressed) == 19
+    assert bot.set_held_keys({"w"})
+    bot.disarm("kill")
+    bot.arm()
+    assert not bot.tap("1")
+    assert act.held == set()
+
+    monkeypatch.setattr(bot_module.sys, "platform", "win32")
+    dry = WowSDK(clock=clock)
+    assert isinstance(dry._capture, WindowCaptureSource)
+    assert dry.status().dry_run
+    dry.arm()
+    assert not dry.armed and not dry.tap("w")
+    assert dry.status().last_refusal == "dry_run"
+
+
+def test_uncertain_release_attempts_every_key_and_latches() -> None:
+    class FaultyActuator(FakeActuator):
+        def _up(self, key: str) -> None:
+            if key == "a":
+                raise OSError("synthetic key-up error")
+            super()._up(key)
+
+    clock = ManualClock()
+    act = FaultyActuator()
+    bot = WowSDK(actuator=act, clock=clock)
+    bot.state_slot.put(_state(clock.mono_ns(), x=0, y=0, facing=0))
+    bot.arm()
+    assert bot.set_held_keys({"a", "w"})
+    bot.disarm("kill")
+    assert act.held == {"a"} and "w" in act.released
+    assert bot.status().last_error == "release_uncertain"
+    bot.arm()
+    assert not bot.armed
+    assert not bot.tap("w")

@@ -453,19 +453,7 @@ def main(argv: list[str] | None = None) -> int:
             bot.navmesh(initial_state.player.map_id)  # Pre-warm async navmesh loader before arming
 
         print(f"Ready at pos={initial_state.player.pos} (map_id={initial_state.player.map_id}).")
-        print(f"Focus WoW and press Enter to arm ({args.kill_hotkey} disarms anytime)...")
-        input()
-
-        bot.arm()
-
-        try:
-            while bot.running:
-                run_tick(bot, bot.state(), bot.now_s())
-                bot.sleep_tick(TICK_HZ)
-        except KeyboardInterrupt:
-            bot.disarm("keyboard interrupt")
-
-        print(f"Stopped clean (reason: {bot.interlocks.reason}).")
+        print("Read-only SDK mode. See the manual for explicitly armed key input.")
         return 0
 
 

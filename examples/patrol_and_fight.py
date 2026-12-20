@@ -729,6 +729,7 @@ def build_demo_state(
         plates=plates,
         plates_total=len(plates),
         plate_name=None,
+        chat_edit_open=False,
     )
 
 
@@ -739,8 +740,6 @@ def run_demo() -> int:
     clock = ManualClock(mono_ns=1_000_000_000)
     fake_actuator = FakeActuator(focused=True)
     bot = WowSDK(actuator=fake_actuator, clock=clock)
-    bot.arm()
-
     brain = PatrolAndFightBot(BotConfig(waypoints=((20.0, 0.0), (20.0, 20.0)), patrol_square_yd=20.0))
 
     heading_err_rad = off_course((0.0, 0.0), 0.0, (20.0, 0.0))
@@ -815,6 +814,8 @@ def run_demo() -> int:
     for phase_label, simulated_state in phases:
         fake_actuator.tapped.clear()
         bot.state_slot.put(replace(simulated_state, t_mono_ns=clock.mono_ns()))
+        if not bot.armed:
+            bot.arm()
         resulting_mode = brain.tick(bot, bot.state(), bot.now_s())
         print(
             f"  {phase_label:<50} => mode={resulting_mode:<6} "
@@ -838,8 +839,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.demo:
         return run_demo()
 
-    config = BotConfig()
-    brain = PatrolAndFightBot(config)
 
     with WowSDK(navmesh_dir=args.navmesh_dir, kill_hotkey=args.kill_hotkey, window_title=args.window_title) as bot:
         print("Waiting for StateBridgeSDK pixel strip (make sure /sbsdk prints 0 errors)...")
@@ -856,18 +855,7 @@ def main(argv: list[str] | None = None) -> int:
             f"Connected! map_id={initial_state.player.map_id}, "
             f"start_pos={initial_state.player.pos}, HP={initial_state.player.health_pct}"
         )
-        print(f"Focus WoW and press Enter to arm ({args.kill_hotkey} disarms anytime)...")
-        input()
-
-        bot.arm()
-        try:
-            while bot.running:
-                brain.tick(bot, bot.state(), bot.now_s())
-                bot.sleep_tick(config.tick_hz)
-        except KeyboardInterrupt:
-            bot.disarm("keyboard interrupt")
-
-        print(f"Stopped clean (reason: {bot.interlocks.reason}).")
+        print("Read-only SDK mode. See the manual for explicitly armed key input.")
         return 0
 
 

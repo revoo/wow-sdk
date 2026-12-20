@@ -135,6 +135,31 @@ class CombatEvents:
 
 
 @dataclass(frozen=True, slots=True)
+class LeaderTarget:
+    guid: str | None
+    health_pct: float | None
+    attackable: bool | None
+    dead: bool | None
+    ghost: bool | None
+    in_combat: bool | None
+    player: bool | None
+    tapped: bool | None
+
+
+@dataclass(frozen=True, slots=True)
+class LeaderState:
+    source: Literal["party_leader", "first_party_member"]
+    party_index: int
+    guid: str | None
+    dead: bool | None
+    ghost: bool | None
+    in_combat: bool | None
+    health_pct: float | None
+    target_exists: bool | None
+    target: LeaderTarget | None
+
+
+@dataclass(frozen=True, slots=True)
 class GameState:
     t_mono_ns: int  # QPC capture/decode timestamp
     frame_id: int
@@ -148,11 +173,22 @@ class GameState:
     plates_total: int
     plate_name: tuple[str, str] | None
 
+    session: int = 1
+    chat_edit_open: bool | None = None
+    action_page: int | None = None
+    bonus_offset_known: bool = False
+    action_bar_valid: bool = False
+    leader_sample_valid: bool = False
+    leader_source: Literal["absent", "party_leader", "first_party_member", "ambiguous"] | None = None
+    roster_generation: int | None = None
+    leader: LeaderState | None = None
+    chat_transport_valid: bool = False
+
     def age_ms(self, now_ns: int) -> float:
         return (now_ns - self.t_mono_ns) / 1e6
 
     def is_fresh(self, now_ns: int, max_age_ms: float = 1500.0) -> bool:
-        return self.age_ms(now_ns) <= max_age_ms
+        return 0 <= self.age_ms(now_ns) <= max_age_ms
 
     def slot(self, index: int) -> ActionSlot:
         """1-indexed shortcut: state.slot(1) .. state.slot(8)."""

@@ -39,6 +39,10 @@ def _exe_path(pid: int) -> str:
     if sys.platform != "win32":
         return ""
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wt.DWORD, wt.BOOL, wt.DWORD)
+    kernel32.OpenProcess.restype = wt.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = (wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD))
+    kernel32.CloseHandle.argtypes = (wt.HANDLE,)
     h = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not h:
         return ""
@@ -76,8 +80,25 @@ def find_game_windows() -> list[GameWindow]:
             int(hwnd), pid.value, _exe_path(pid.value), rect.right - rect.left, rect.bottom - rect.top))
         return True
 
+    user32.IsWindowVisible.argtypes = (wt.HWND,)
+    user32.GetWindowTextLengthW.argtypes = (wt.HWND,)
+    user32.GetWindowTextW.argtypes = (wt.HWND, wt.LPWSTR, ctypes.c_int)
+    user32.GetWindowThreadProcessId.argtypes = (wt.HWND, ctypes.POINTER(wt.DWORD))
+    user32.GetClientRect.argtypes = (wt.HWND, ctypes.POINTER(wt.RECT))
     user32.EnumWindows(cb, 0)
     return found
+
+
+def verify_game_window(hwnd: int) -> tuple[int, int, str] | None:
+    windows = find_game_windows()
+    if len(windows) != 1:
+        return None
+    window = windows[0]
+    exe = Path(window.exe)
+    if (window.hwnd != hwnd or not window.pid or not window.exe or "_forever_" not in exe.as_posix().lower().split("/")
+            or exe.name.lower() != "wow.exe" or min(window.client_w, window.client_h) <= 0 or is_minimised(hwnd)):
+        return None
+    return window.hwnd, window.pid, window.exe.casefold()
 
 
 def find_forever_window() -> GameWindow | None:
@@ -112,10 +133,20 @@ def find_window_by_title(substring: str) -> int | None:
     return hits[0] if hits else None
 
 
+def is_foreground(hwnd: int | None) -> bool:
+    if hwnd is None or sys.platform != "win32":
+        return False
+    user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.restype = wt.HWND
+    return user32.GetForegroundWindow() == hwnd
+
+
 def is_minimised(hwnd: int) -> bool:
     if sys.platform != "win32":
         return False
-    return bool(ctypes.windll.user32.IsIconic(hwnd))
+    user32 = ctypes.windll.user32
+    user32.IsIconic.argtypes = (wt.HWND,)
+    return bool(user32.IsIconic(hwnd))
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +156,7 @@ class Frame:
     wall_ms: float
     image: np.ndarray  # H x W x 4 BGRA uint8
     source: str = "capture"
+    capture_identity: object = None
 
     @property
     def width(self) -> int:
@@ -148,10 +180,10 @@ class FrameSourceBase:
         self.stall_ns: int | None = None if stall_s is None else int(stall_s * 1e9)
         self._started_ns = 0
 
-    def emit(self, image: np.ndarray, t_glass_ns: int, t_ready_ns: int) -> Frame:
+    def emit(self, image: np.ndarray, t_glass_ns: int, t_ready_ns: int, *, identity: object = None) -> Frame:
         self.frame_id += 1
         wall_ms = (self.clock.wall_ns() - (self.clock.mono_ns() - t_glass_ns)) / 1e6
-        frame = Frame(self.frame_id, t_glass_ns, wall_ms, image, self.SOURCE)
+        frame = Frame(self.frame_id, t_glass_ns, wall_ms, image, self.SOURCE, identity)
         self.slot.put(frame)
         self.last_ready_ns = t_ready_ns
         self.size = (frame.width, frame.height)
@@ -186,17 +218,32 @@ class WindowCaptureSource(FrameSourceBase):
         self.error = f"{what} not found"
         self._hwnd: int | None = None
         self._stalled_since: int | None = None
+        self.identity: tuple[object, tuple[int, int, str] | None] | None = None
+
+    @property
+    def healthy(self) -> bool:
+        return self._thread.is_alive() and self._capturing.is_set() and self.error is None
+
+    def verified_hwnd(self) -> int | None:
+        if self.identity is None or self.identity[1] is None or not self.healthy:
+            return None
+        window = self.identity[1]
+        return window[0] if verify_game_window(window[0]) == window else None
 
     def start(self) -> None:
         if not self._thread.is_alive():
             self._stop.clear()
+            self._thread = threading.Thread(target=self._supervise, name="capture-supervisor", daemon=True)
             self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
-        self._stop_capture()
         if self._thread.is_alive():
             self._thread.join(timeout=3.0)
+            if self._thread.is_alive():
+                raise RuntimeError("capture supervisor did not stop")
+        self._stop_capture()
+        self.error = "stopped"
 
     def _supervise(self) -> None:
         while not self._stop.is_set():
@@ -217,6 +264,10 @@ class WindowCaptureSource(FrameSourceBase):
             secs = (now - self._stalled_since) / 1e9
             logger.info("capture recovered after %.0f s", secs)
             self._stalled_since = None
+        if self._hwnd is not None and self.find() != self._hwnd:
+            self._stop_capture()
+            self.error = "capture window changed"
+            return
         if self._hwnd is None or not self.stalled(is_minimised(self._hwnd)):
             return
         if self._stalled_since is None:
@@ -232,15 +283,23 @@ class WindowCaptureSource(FrameSourceBase):
             return
         from windows_capture import WindowsCapture
 
+        self._stop_capture()
+        identity = (object(), verify_game_window(hwnd))
+        self.identity = identity
         cap = WindowsCapture(cursor_capture=False, draw_border=False, window_hwnd=hwnd,
                              minimum_update_interval=self.interval_ms)
 
         def on_frame_arrived(frame: Any, _control: Any) -> None:
+            if self._stop.is_set() or self.identity is not identity:
+                return
             image = np.array(frame.frame_buffer)
             t_ready = self.clock.mono_ns()
-            self.emit(image, t_glass_ns=frame.timespan * 100, t_ready_ns=t_ready)
+            self.emit(image, t_glass_ns=frame.timespan * 100, t_ready_ns=t_ready, identity=identity)
 
         def on_closed() -> None:
+            if self.identity is not identity:
+                return
+            self.identity = None
             self._capturing.clear()
             if not self._stop.is_set() and self._stalled_since is None:
                 self.error = f"{self.what} closed"
@@ -261,6 +320,7 @@ class WindowCaptureSource(FrameSourceBase):
         logger.info("capturing %s (hwnd=%s, max_hz=%.1f)", self.what, hwnd, round(1000 / self.interval_ms, 1))
 
     def _stop_capture(self) -> None:
+        self.identity = None
         if self._control is not None:
             try:
                 self._control.stop()

@@ -1,6 +1,6 @@
 [project]
 name = "wow-sdk"
-version = "0.1.0"
+version = "0.2.0"
 description = "Class-agnostic hardware abstraction layer SDK for WoW: Forever (Interface 16001)."
 readme = "README.md"
 requires-python = ">=3.13"

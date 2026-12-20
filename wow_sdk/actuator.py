@@ -5,7 +5,6 @@ from __future__ import annotations
 import ctypes
 import sys
 import threading
-import time
 from collections.abc import Callable
 from ctypes import wintypes
 from typing import Any, Literal
@@ -43,6 +42,7 @@ class KeyActuator:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.held: set[str] = set()
+        self.release_uncertain: set[str] = set()
 
     def _down(self, key: str) -> None:
         raise NotImplementedError
@@ -65,23 +65,33 @@ class KeyActuator:
     def let_go(self, key: str) -> None:
         with self.lock:
             if key in self.held:
-                self._up(key)
+                try:
+                    self._up(key)
+                except Exception:
+                    self.release_uncertain.add(key)
+                    raise
                 self.held.discard(key)
 
     def tap(self, key: str) -> None:
         with self.lock:
-            self._down(key)
-            if self.kind == "live":
-                time.sleep(TAP_HOLD_S)
-            self._up(key)
+            if key in self.held:
+                raise ValueError("key already held")
+            self.hold(key)
+            self.let_go(key)
 
     def release_all(self) -> list[str]:
         with self.lock:
-            out = sorted(self.held)
-            for k in out:
-                self._up(k)
-            self.held.clear()
-            return out
+            released: list[str] = []
+            errors: list[Exception] = []
+            for key in sorted(self.held):
+                try:
+                    self.let_go(key)
+                    released.append(key)
+                except Exception as error:
+                    errors.append(error)
+            if errors:
+                raise ExceptionGroup("key releases failed", errors)
+            return released
 
 
 class FakeActuator(KeyActuator):
@@ -117,7 +127,7 @@ class FakeActuator(KeyActuator):
         return self.is_hands_off
 
 
-class LiveActuator(KeyActuator):
+class _LiveActuator(KeyActuator):
     """Sends hardware scan-code key events to the game window via Win32 SendInput."""
 
     kind = "live"
@@ -125,21 +135,16 @@ class LiveActuator(KeyActuator):
     def __init__(self, find_window: Callable[[], int | None]) -> None:
         super().__init__()
         if sys.platform != "win32":
-            raise RuntimeError("LiveActuator requires Windows")
+            raise RuntimeError("Live input requires Windows")
         self.user32: Any = ctypes.WinDLL("user32", use_last_error=True)
         self.user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
         self.user32.GetForegroundWindow.restype = wintypes.HWND
-        self.find_window, self.looked_ns, self.sent = find_window, 0, 0
-        self.hwnd: int | None = None
+        self.find_window, self.sent = find_window, 0
 
     def focused(self) -> bool:
-        if sys.platform != "win32":
-            return False
-        now = time.monotonic_ns()
-        if self.hwnd is None or now - self.looked_ns > 2_000_000_000:
-            self.hwnd, self.looked_ns = self.find_window(), now
+        hwnd = self.find_window()
         fg = self.user32.GetForegroundWindow()
-        return self.hwnd is not None and fg is not None and int(fg) == int(self.hwnd)
+        return hwnd is not None and fg is not None and int(fg) == hwnd
 
     def hands_off(self) -> bool:
         if sys.platform != "win32":
@@ -148,12 +153,12 @@ class LiveActuator(KeyActuator):
 
     def _send(self, key: str, up: bool) -> None:
         if sys.platform != "win32":
-            raise RuntimeError("LiveActuator requires Windows")
+            raise RuntimeError("Live input requires Windows")
         vk = VK.get(key.lower())
         if vk is None:
             raise ValueError(f"unknown key: {key!r}")
-        if not up and not self.focused():
-            raise RuntimeError("the game window does not have focus")
+        if not up and (not self.focused() or not self.hands_off()):
+            raise RuntimeError("window identity, focus or modifiers changed before input")
         scan = self.user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)
         flags = KEYEVENTF_SCANCODE | (KEYEVENTF_KEYUP if up else 0)
         inp = INPUT(type=INPUT_KEYBOARD, u=_U(ki=KEYBDINPUT(0, scan, flags, 0, 0)))
@@ -180,18 +185,25 @@ class Hotkeys:
         self.thread_id: int | None = None
         self.failed: set[str] = set()
         self._ready = threading.Event()
+        self.registered: set[str] = set()
+        self._timed_out = False
+        self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="hotkeys", daemon=True)
 
     def start(self) -> None:
-        if not self._thread.is_alive():
+        if self._thread.ident is None:
             self._thread.start()
-            self._ready.wait(2.0)
+            self._timed_out = not self._ready.wait(2.0)
+
+    def healthy(self, name: str) -> bool:
+        return self.alive and self._ready.is_set() and not self._timed_out and name in self.registered
 
     @property
     def alive(self) -> bool:
         return self._thread.is_alive()
 
     def stop(self) -> None:
+        self._stop.set()
         if sys.platform == "win32" and self.thread_id is not None:
             ctypes.windll.user32.PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0)
         if self._thread.is_alive():
@@ -203,15 +215,18 @@ class Hotkeys:
             return
         user32 = ctypes.windll.user32
         self.thread_id = int(ctypes.windll.kernel32.GetCurrentThreadId())
+        msg = wintypes.MSG()
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
         names = list(self.bindings)
         for i, name in enumerate(names, start=1):
             hk = self.bindings[name]
             if not user32.RegisterHotKey(None, i, hk.mods | MOD_NOREPEAT, hk.vk):
                 self.failed.add(name)
                 self.on_error(f"hotkey {hk.text} ({name}) was refused by Windows")
+            else:
+                self.registered.add(name)
         self._ready.set()
-        msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        while not self._stop.is_set() and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_HOTKEY and 1 <= msg.wParam <= len(names):
                 try:
                     self.handlers[names[msg.wParam - 1]]()

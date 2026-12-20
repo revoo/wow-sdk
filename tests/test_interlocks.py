@@ -6,7 +6,7 @@ import pytest
 
 from wow_sdk.actuator import FakeActuator
 from wow_sdk.clock import ManualClock
-from wow_sdk.interlocks import MAX_KEYS_PER_S, PERCEPTION_GRACE_S, Interlocks
+from wow_sdk.interlocks import MAX_KEYS_PER_S, Interlocks
 from wow_sdk.keys import VK, MoveKeys, parse_hotkey
 from wow_sdk.types import ActionSlot, CombatEvents, GameState, MotionState, PlayerState, TargetState
 
@@ -109,92 +109,44 @@ def test_fake_actuator() -> None:
     assert act.released == ["1", "w"]
 
 
-def test_interlocks_soft_pauses_and_hard_disarms() -> None:
-    clock = ManualClock(mono_ns=10_000_000_000)
+@pytest.mark.parametrize("focused,hands_off,visible,reason", [
+    (False, True, True, "focus_lost"),
+    (True, False, True, "modifiers_down"),
+    (True, True, False, "stale_perception"),
+])
+def test_interlocks_disarm_and_release(focused, hands_off, visible, reason) -> None:
+    clock = ManualClock()
     act = FakeActuator()
-    disarms: list[str] = []
     locks = Interlocks(clock)
-
-    def _on_disarm(reason: str) -> None:
-        act.release_all()
-        disarms.append(reason)
-
-    locks.on_disarm.append(_on_disarm)
-
-    fresh = _state(t_mono_ns=clock.mono_ns())
-    assert locks.armed is False
-    assert Interlocks.all_hold(locks.evaluate(fresh, focused=True)) is False
-
-    # Arm and verify all hold
+    locks.on_disarm.append(lambda _: act.release_all())
     locks.arm()
-    assert locks.armed is True
-    assert Interlocks.all_hold(locks.evaluate(fresh, focused=True, hands_off=True)) is True
-
-    # Soft pause on lost focus -> stays armed
     act.hold("w")
-    checks = locks.evaluate(fresh, focused=False, hands_off=True)
-    assert Interlocks.all_hold(checks) is False
-    assert checks["game focused"] is False
-    assert locks.armed is True
-
-    # Soft pause on modifier held -> stays armed
-    checks = locks.evaluate(fresh, focused=True, hands_off=False)
-    assert Interlocks.all_hold(checks) is False
-    assert checks["Ctrl/Alt/Shift up"] is False
-    assert locks.armed is True
-
-    # 30s perception grace: soft pause < 30s, resets on fresh frame, hard disarm at 30s
-    assert Interlocks.all_hold(locks.evaluate(None, focused=True)) is False
-    assert locks.armed is True
-    clock.advance(int((PERCEPTION_GRACE_S - 1.0) * 1e9))
-    assert Interlocks.all_hold(locks.evaluate(None, focused=True)) is False
-    assert locks.armed is True  # still within 30s grace
-
-    # Fresh frame resets grace window
-    fresh = _state(t_mono_ns=clock.mono_ns())
-    assert Interlocks.all_hold(locks.evaluate(fresh, focused=True)) is True
-
-    # Missing perception for full 30s -> hard disarm & release_all callback
-    clock.advance(2_000_000_000)  # now fresh is stale (>1500ms)
-    assert Interlocks.all_hold(locks.evaluate(fresh, focused=True)) is False
-    assert locks.armed is True
-    clock.advance(int(PERCEPTION_GRACE_S * 1e9))
-    assert Interlocks.all_hold(locks.evaluate(fresh, focused=True)) is False
-    assert locks.armed is False
-    assert locks.reason == "interlock: perception"
-    assert disarms == ["interlock: perception"]
-    assert act.held == set()
+    state = _state(clock.mono_ns()) if visible else None
+    assert not Interlocks.all_hold(locks.evaluate(state, focused, hands_off))
+    assert not locks.armed
+    assert locks.reason == reason
+    assert not act.held
 
 
 def test_interlocks_rate_limit_time_cap_and_health() -> None:
     clock = ManualClock(mono_ns=1_000_000_000)
-    act = FakeActuator()
     healthy = True
-    locks = Interlocks(clock, cap_s=5.0, health={"kill key": lambda: healthy})
-    locks.on_disarm.append(lambda _r: act.release_all())
+    locks = Interlocks(clock, cap_s=5.0, health={"kill_unavailable": lambda: healthy})
     locks.arm()
     assert locks.run_left_s() == pytest.approx(5.0)
-
-    # 20 keys within 1s is allowed; 21st trips rate limit
-    for _ in range(MAX_KEYS_PER_S):
-        locks.note_key()
-    fresh = _state(t_mono_ns=clock.mono_ns())
-    assert Interlocks.all_hold(locks.evaluate(fresh, focused=True)) is True
-
-    locks.note_key()
-    assert Interlocks.all_hold(locks.evaluate(fresh, focused=True)) is False
-    assert locks.armed is False
-    assert locks.reason == "interlock: rate limit"
-
-    # Time cap disarm
+    assert locks.reserve(MAX_KEYS_PER_S - 1)
+    assert not locks.reserve(2)
+    assert locks.reserve(1)
+    locks.disarm("kill")
     locks.arm()
-    clock.advance(6_000_000_000)
+    assert not locks.reserve(1)
+    clock.advance(1_000_000_000)
+    assert locks.reserve(20)
+    clock.advance(5_000_000_000)
     fresh = _state(t_mono_ns=clock.mono_ns())
-    assert Interlocks.all_hold(locks.evaluate(fresh, focused=True)) is False
-    assert locks.reason == "interlock: time cap"
-
-    # Health check disarm
+    assert not Interlocks.all_hold(locks.evaluate(fresh, focused=True))
+    assert locks.reason == "time_cap"
     locks.arm()
     healthy = False
-    assert Interlocks.all_hold(locks.evaluate(fresh, focused=True)) is False
-    assert locks.reason == "interlock: kill key"
+    assert not Interlocks.all_hold(locks.evaluate(fresh, focused=True))
+    assert locks.reason == "kill_unavailable"
