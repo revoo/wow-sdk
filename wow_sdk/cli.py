@@ -7,24 +7,40 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .bot import WowSDK
 from .capture import DEFAULT_WOW_DIR
 
 ADDON_NAME = "StateBridgeSDK"
-REPO_ROOT = Path(__file__).resolve().parents[1]
+ADDON_SOURCE = Path(__file__).resolve().parent / ADDON_NAME
+if not ADDON_SOURCE.exists() and (ADDON_SOURCE.parents[1] / "pyproject.toml").is_file():
+    ADDON_SOURCE = ADDON_SOURCE.parents[1] / "addon" / ADDON_NAME
 
 
 def install_addon(wow_dir: Path) -> int:
     if not wow_dir.is_dir():
         print(f"Game folder not found: {wow_dir}")
         return 1
-    src = REPO_ROOT / "addon" / ADDON_NAME
+    files = ("StateBridgeSDK.toc", "StateBridgeSDK.lua", "Chat.lua")
+    if not all((ADDON_SOURCE / name).is_file() for name in files):
+        print(f"Incomplete addon source: {ADDON_SOURCE}")
+        return 1
     dest = wow_dir / "Interface" / "AddOns" / ADDON_NAME
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(src, dest)
+    with TemporaryDirectory(dir=dest.parent) as tmp:
+        staged = Path(tmp) / ADDON_NAME
+        shutil.copytree(ADDON_SOURCE, staged)
+        backup = dest.with_name(f"{ADDON_NAME}.backup-{time.time_ns()}")
+        if dest.exists():
+            dest.rename(backup)
+            print(f"Previous addon saved at {backup}")
+        try:
+            staged.rename(dest)
+        except OSError:
+            if backup.exists() and not dest.exists():
+                backup.rename(dest)
+            raise
     print(f"Installed {ADDON_NAME} -> {dest}")
     print("Restart WoW: Forever if adding for the first time, then enable StateBridgeSDK on AddOns and check /sbsdk.")
     return 0

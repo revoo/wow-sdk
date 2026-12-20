@@ -242,8 +242,21 @@ def test_cli_install_addon(tmp_path: Path) -> None:
     dest = wow_dir / "Interface" / "AddOns" / "StateBridgeSDK"
     assert (dest / "StateBridgeSDK.toc").is_file()
     assert (dest / "StateBridgeSDK.lua").is_file()
-    # Second call cleanly replaces existing folder
+    assert (dest / "Chat.lua").is_file()
+    (dest / "local.txt").write_text("original")
     assert install_addon(wow_dir) == 0
+    backup, = dest.parent.glob("StateBridgeSDK.backup-*")
+    assert (backup / "local.txt").read_text() == "original"
+
+
+def test_incomplete_source_preserves_installed_addon(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("wow_sdk.cli.ADDON_SOURCE", tmp_path / "missing")
+    dest = tmp_path / "Interface" / "AddOns" / "StateBridgeSDK"
+    dest.mkdir(parents=True)
+    previous = dest / "Chat.lua"
+    previous.write_text("original")
+    assert install_addon(tmp_path) == 1
+    assert previous.read_text() == "original"
 
 
 def test_walk_to_focus_loss_requires_rearm(monkeypatch: pytest.MonkeyPatch) -> None:

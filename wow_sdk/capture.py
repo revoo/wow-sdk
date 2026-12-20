@@ -269,6 +269,7 @@ class WindowCaptureSource(FrameSourceBase):
             secs = (now - self._stalled_since) / 1e9
             logger.info("capture recovered after %.0f s", secs)
             self._stalled_since = None
+            self.error = None
         if self._hwnd is not None and self.find() != self._hwnd:
             self._stop_capture()
             self.error = "capture window changed"

@@ -65,5 +65,21 @@ def test_capture_source_and_linux_guards() -> None:
     slot: Latest[Frame] = Latest()
     wcap = WindowCaptureSource(clock, slot, lambda: None, max_hz=30.0)
     assert wcap.interval_ms == 33
-    assert find_forever_window() is None
-    assert find_window_by_title("World of Warcraft") is None
+    import sys
+
+    if sys.platform != "win32":
+        assert find_forever_window() is None
+        assert find_window_by_title("World of Warcraft") is None
+
+
+def test_restarted_capture_clears_stall_only_after_new_frame() -> None:
+    clock = ManualClock(mono_ns=100)
+    source = WindowCaptureSource(clock, Latest(), lambda: None, max_hz=30.0)
+    source._stalled_since = 20
+    source._started_ns = 90
+    source.error = "capture stalled; restarting"
+    source._watchdog()
+    assert source.error
+    source.emit(np.zeros((8, 8, 4), dtype=np.uint8), 100, 100)
+    source._watchdog()
+    assert source.error is None
