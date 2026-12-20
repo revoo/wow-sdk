@@ -1,0 +1,270 @@
+"""Win32 game window discovery and Windows Graphics Capture (WGC) frame source."""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import logging
+import sys
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .clock import Clock
+from .slot import Latest
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_WOW_DIR = Path(r"C:\Program Files (x86)\World of Warcraft\_forever_")
+GAME_TITLE = "World of Warcraft"
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+FindWindow = Callable[[], int | None]
+
+
+@dataclass(frozen=True, slots=True)
+class GameWindow:
+    hwnd: int
+    pid: int
+    exe: str
+    client_w: int
+    client_h: int
+
+
+def _exe_path(pid: int) -> str:
+    if sys.platform != "win32":
+        return ""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    h = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wt.DWORD(len(buf))
+        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return ""
+    finally:
+        kernel32.CloseHandle(h)
+
+
+def find_game_windows() -> list[GameWindow]:
+    """Enumerate visible top-level World of Warcraft windows (Win32 only)."""
+    if sys.platform != "win32":
+        return []
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    found: list[GameWindow] = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def cb(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        n = user32.GetWindowTextLengthW(hwnd)
+        title = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(hwnd, title, n + 1)
+        if title.value != GAME_TITLE:
+            return True
+        pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        rect = wt.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(rect))
+        found.append(GameWindow(
+            int(hwnd), pid.value, _exe_path(pid.value), rect.right - rect.left, rect.bottom - rect.top))
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return found
+
+
+def find_forever_window() -> GameWindow | None:
+    """Return the visible WoW window running from a `_forever_` directory, if any."""
+    wins = find_game_windows()
+    forever = [w for w in wins if "_forever_" in w.exe.lower()]
+    if forever:
+        return forever[0]
+    unknown = [w for w in wins if not w.exe]
+    return unknown[0] if len(wins) == 1 and unknown else None
+
+
+def find_window_by_title(substring: str) -> int | None:
+    """Return the first visible top-level window HWND whose title contains `substring`."""
+    if sys.platform != "win32":
+        return None
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    hits: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def cb(hwnd: int, _lparam: int) -> bool:
+        if user32.IsWindowVisible(hwnd):
+            n = user32.GetWindowTextLengthW(hwnd)
+            title = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, title, n + 1)
+            if substring in title.value:
+                hits.append(int(hwnd))
+                return False
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return hits[0] if hits else None
+
+
+def is_minimised(hwnd: int) -> bool:
+    if sys.platform != "win32":
+        return False
+    return bool(ctypes.windll.user32.IsIconic(hwnd))
+
+
+@dataclass(frozen=True, slots=True)
+class Frame:
+    frame_id: int
+    t_glass_ns: int
+    wall_ms: float
+    image: np.ndarray  # H x W x 4 BGRA uint8
+    source: str = "capture"
+
+    @property
+    def width(self) -> int:
+        return int(self.image.shape[1])
+
+    @property
+    def height(self) -> int:
+        return int(self.image.shape[0])
+
+
+class FrameSourceBase:
+    """Shared bookkeeping for frame sources: monotonic ids, Latest slot, and stall detection."""
+
+    SOURCE = "capture"
+
+    def __init__(self, clock: Clock, slot: Latest[Frame], *, stall_s: float | None = 5.0) -> None:
+        self.clock, self.slot, self.frame_id = clock, slot, 0
+        self.last_ready_ns: int | None = None
+        self.size: tuple[int, int] | None = None
+        self.error: str | None = "not started"
+        self.stall_ns: int | None = None if stall_s is None else int(stall_s * 1e9)
+        self._started_ns = 0
+
+    def emit(self, image: np.ndarray, t_glass_ns: int, t_ready_ns: int) -> Frame:
+        self.frame_id += 1
+        wall_ms = (self.clock.wall_ns() - (self.clock.mono_ns() - t_glass_ns)) / 1e6
+        frame = Frame(self.frame_id, t_glass_ns, wall_ms, image, self.SOURCE)
+        self.slot.put(frame)
+        self.last_ready_ns = t_ready_ns
+        self.size = (frame.width, frame.height)
+        self.error = None
+        return frame
+
+    def age_ms(self) -> float | None:
+        return None if self.last_ready_ns is None else (self.clock.mono_ns() - self.last_ready_ns) / 1e6
+
+    def stalled(self, minimised: bool) -> bool:
+        """True if no frame arrived for `stall_ns` since start/last frame while window is visible."""
+        if self.stall_ns is None or minimised:
+            return False
+        since = max(self._started_ns, self.last_ready_ns or 0)
+        return self.clock.mono_ns() - since > self.stall_ns
+
+
+class WindowCaptureSource(FrameSourceBase):
+    """Live Windows Graphics Capture source with stall detection and auto-restart."""
+
+    SOURCE = "capture.window"
+
+    def __init__(
+        self, clock: Clock, slot: Latest[Frame], find: FindWindow, max_hz: float = 30.0,
+        *, what: str = "game window", stall_s: float | None = 5.0,
+    ) -> None:
+        super().__init__(clock, slot, stall_s=stall_s)
+        self.find, self.what, self.interval_ms = find, what, max(1, round(1000 / max_hz))
+        self._control: Any = None
+        self._capturing, self._stop = threading.Event(), threading.Event()
+        self._thread = threading.Thread(target=self._supervise, name="capture-supervisor", daemon=True)
+        self.error = f"{what} not found"
+        self._hwnd: int | None = None
+        self._stalled_since: int | None = None
+
+    def start(self) -> None:
+        if not self._thread.is_alive():
+            self._stop.clear()
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._stop_capture()
+        if self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+
+    def _supervise(self) -> None:
+        while not self._stop.is_set():
+            if self._capturing.is_set():
+                self._watchdog()
+            if not self._capturing.is_set():
+                hwnd = self.find()
+                if hwnd is None:
+                    self.error = f"{self.what} not found"
+                    self._stalled_since = None
+                else:
+                    self._start_capture(hwnd)
+            self._stop.wait(1.0)
+
+    def _watchdog(self) -> None:
+        now = self.clock.mono_ns()
+        if self._stalled_since is not None and self.last_ready_ns is not None and self.last_ready_ns > self._started_ns:
+            secs = (now - self._stalled_since) / 1e9
+            logger.info("capture recovered after %.0f s", secs)
+            self._stalled_since = None
+        if self._hwnd is None or not self.stalled(is_minimised(self._hwnd)):
+            return
+        if self._stalled_since is None:
+            self._stalled_since = now
+            logger.warning("capture stalled: no frames for %.0f s with %s open; restarting capture",
+                           (self.stall_ns or 0) / 1e9, self.what)
+        self._stop_capture()
+        self.error = "capture stalled; restarting"
+
+    def _start_capture(self, hwnd: int) -> None:
+        if sys.platform != "win32":
+            self.error = "window capture requires Windows"
+            return
+        from windows_capture import WindowsCapture
+
+        cap = WindowsCapture(cursor_capture=False, draw_border=False, window_hwnd=hwnd,
+                             minimum_update_interval=self.interval_ms)
+
+        def on_frame_arrived(frame: Any, _control: Any) -> None:
+            image = np.array(frame.frame_buffer)
+            t_ready = self.clock.mono_ns()
+            self.emit(image, t_glass_ns=frame.timespan * 100, t_ready_ns=t_ready)
+
+        def on_closed() -> None:
+            self._capturing.clear()
+            if not self._stop.is_set() and self._stalled_since is None:
+                self.error = f"{self.what} closed"
+                logger.warning("capture ended: %s closed", self.what)
+
+        cap.event(on_frame_arrived)
+        cap.event(on_closed)
+        try:
+            self._control = cap.start_free_threaded()
+        except Exception as exc:
+            self.error = f"capture failed to start: {exc}"
+            return
+        self._hwnd = hwnd
+        self._started_ns = self.clock.mono_ns()
+        self._capturing.set()
+        if self._stalled_since is None:
+            self.error = None
+        logger.info("capturing %s (hwnd=%s, max_hz=%.1f)", self.what, hwnd, round(1000 / self.interval_ms, 1))
+
+    def _stop_capture(self) -> None:
+        if self._control is not None:
+            try:
+                self._control.stop()
+            except Exception:
+                pass
+            self._control = None
+        self._capturing.clear()

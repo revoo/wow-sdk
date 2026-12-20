@@ -1,0 +1,6 @@
+## Interface: 16001
+## Title: StateBridgeSDK
+## Notes: Class-agnostic 83-cell pixel-strip bridge for wow-sdk. Reads only; sends no input.
+## Version: 0.1.0
+
+StateBridgeSDK.lua
