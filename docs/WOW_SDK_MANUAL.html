@@ -1208,7 +1208,7 @@
         sig: "python -m wow_sdk <subcommand>",
         note: "Zero-setup tools for installing the Lua addon, inspecting live GameState decoding, and testing live mesh walking.",
         items: [
-          ["install-addon [--wow-dir PATH]", "Copies addon/StateBridgeSDK/ (.toc + .lua) into <wow_dir>/Interface/AddOns/StateBridgeSDK."],
+          ["install-addon [--wow-dir PATH]", "Stages the bundled addon, moves any existing copy to a timestamped sibling backup and installs into <wow_dir>/Interface/AddOns/StateBridgeSDK."],
           ["inspect", "Streams decoded GameState + 8 ActionSlots + FPS to your terminal at 5 Hz without sending any keystrokes."],
           ["test-walk <north> <west>", "Requests arm with WoW already focused. Prefer direct SDK use or the separate Mission Control focus handoff."]
         ]
@@ -1938,7 +1938,7 @@
         py = `locate() calibrates strip origin`;
         bitsHtml = "Fixed calibration RGB color anchor for sub-pixel strip finder.";
       } else if (idx === 3) {
-        lua = `word(3, 0x534402) -- "SD\\x01"`;
+        lua = `word(3, 0x534402) -- "SD\\x02"`;
         py = ctx.badMagic ? "REJECTED! read() returns None" : "Matches PROTOCOL_MAGIC";
         bitsHtml = `24-bit magic header: ${hex}. Prevents reading mismatched/stale addon layouts.`;
       } else if (idx === 4) {
@@ -2023,7 +2023,7 @@
 
       const pBanner = document.getElementById("lab2b-protocol-banner");
       if (ctx.badMagic) {
-        pBanner.textContent = "PROTOCOL MISMATCH: Cell 3 read 0xBAD000 != 0x534402 (\"SD\\x01\"). statebridge.read() safely discards the frame and returns None!";
+        pBanner.textContent = "PROTOCOL MISMATCH: Cell 3 read 0xBAD000 != 0x534402 (\"SD\\x02\"). statebridge.read() safely discards the frame and returns None!";
         pBanner.classList.remove("hidden");
       } else {
         pBanner.classList.add("hidden");
