@@ -674,7 +674,7 @@ class StateBridgeWorker:
             self.fault = None
             self.last_good = state
             self._counter, self._session = state.counter, state.session
-            if state.chat_transport_valid and state.leader_sample_valid and state.roster_generation is not None:
+            if state.chat_transport_valid and state.roster_generation is not None:
                 self.messages.feed(self._chat_words, state.session, state.roster_generation, frame.t_glass_ns)
             else:
                 self.messages.invalidate()

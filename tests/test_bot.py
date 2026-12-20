@@ -362,3 +362,42 @@ def test_uncertain_release_attempts_every_key_and_latches() -> None:
     bot.arm()
     assert not bot.armed
     assert not bot.tap("w")
+
+def test_held_keys_release_on_watchdog_fault_without_owner_polling() -> None:
+    import threading
+
+    class WatchedActuator(FakeActuator):
+        released_key = threading.Event()
+
+        def _up(self, key: str) -> None:
+            super()._up(key)
+            self.released_key.set()
+
+    clock = ManualClock()
+    actuator = WatchedActuator()
+    with WowSDK(actuator=actuator, clock=clock) as bot:
+        bot.state_slot.put(_state(clock.mono_ns(), x=0, y=0, facing=0))
+        bot.arm()
+        assert bot.set_held_keys({"w"})
+        clock.advance(1_500_000_001)
+        assert actuator.released_key.wait(1)
+        assert not bot.armed and actuator.held == set()
+
+
+def test_second_down_failure_releases_first_down() -> None:
+    class FaultyActuator(FakeActuator):
+        def _down(self, key: str) -> None:
+            if key == "w":
+                raise OSError("synthetic second down failed")
+            super()._down(key)
+
+    clock = ManualClock()
+    actuator = FaultyActuator()
+    bot = WowSDK(actuator=actuator, clock=clock)
+    bot.state_slot.put(_state(clock.mono_ns(), x=0, y=0, facing=0))
+    bot.arm()
+    with pytest.raises(OSError):
+        bot.set_held_keys({"a", "w"})
+    assert actuator.events == [("down", "a"), ("up", "a")]
+    assert not bot.armed
+    assert bot.status().last_error == "input_error"

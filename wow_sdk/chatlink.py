@@ -86,7 +86,8 @@ class PartyMessages:
             previous_frame, previous_words = self._last_frame
             delta = (frame - previous_frame) % 64
             if delta == 0:
-                if words != previous_words:
+                if words != previous_words and self._partial is not None:
+                    self._discarded = self._partial.key
                     self._discard_partial()
                 return
             self.gaps += delta - 1

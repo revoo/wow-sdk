@@ -255,7 +255,12 @@ class WindowCaptureSource(FrameSourceBase):
                     self.error = f"{self.what} not found"
                     self._stalled_since = None
                 else:
-                    self._start_capture(hwnd)
+                    try:
+                        self._start_capture(hwnd)
+                    except Exception:
+                        self._stop_capture()
+                        self.error = "capture failed to start"
+                        logger.warning("capture failed to start")
             self._stop.wait(1.0)
 
     def _watchdog(self) -> None:
@@ -314,6 +319,9 @@ class WindowCaptureSource(FrameSourceBase):
             return
         self._hwnd = hwnd
         self._started_ns = self.clock.mono_ns()
+        if self.identity is not identity:
+            self._stop_capture()
+            return
         self._capturing.set()
         if self._stalled_since is None:
             self.error = None

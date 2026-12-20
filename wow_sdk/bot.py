@@ -153,6 +153,8 @@ class WowSDK:
                 if self._capture is not None:
                     self._capture.start()
                 if self._live:
+                    if self._hotkeys is not None and self._hotkeys.alive:
+                        raise RuntimeError("previous kill listener is still running")
                     self._hotkeys = Hotkeys(self._kill_binding, {"kill": self._kill})
                     self._hotkeys.start()
                 self._stopped.clear()
@@ -315,11 +317,11 @@ class WowSDK:
             return tuple(result for result in self._input_results if result.id > after)
 
     def status(self) -> SDKStatus:
+        capture, actuator = self._capture, self._actuator
+        focused = actuator.focused() if actuator else is_foreground(capture.verified_hwnd() if capture else None)
         with self._dispatch:
-            capture, actuator = self._capture, self._actuator
             state = self.state()
             last_good = self._worker.last_good
-            focused = actuator.focused() if actuator else is_foreground(capture.verified_hwnd() if capture else None)
             return SDKStatus(
                 capture.healthy if capture else self._started and self._fake is not None,
                 capture.error if capture else None,
@@ -362,7 +364,11 @@ class WowSDK:
             return "dry_run"
         if not self.armed or generation != self._interlocks.generation:
             return "disarmed"
-        fault = self._blocker()
+        try:
+            fault = self._blocker()
+        except Exception:
+            self._last_error = "safety_check_failed"
+            fault = self._last_error
         if fault is not None:
             self.disarm(fault)
             return fault

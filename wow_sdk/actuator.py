@@ -208,6 +208,8 @@ class Hotkeys:
             ctypes.windll.user32.PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0)
         if self._thread.is_alive():
             self._thread.join(2.0)
+            if self._thread.is_alive():
+                raise RuntimeError("kill listener did not stop")
 
     def _run(self) -> None:
         if sys.platform != "win32":

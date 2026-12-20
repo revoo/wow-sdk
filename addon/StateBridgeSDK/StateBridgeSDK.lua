@@ -40,7 +40,7 @@ end
 local function get(fn, ...)
   if type(fn) ~= "function" then return nil end
   local ok, v = pcall(fn, ...)
-  if not ok or v == nil or secret(v) then return nil end
+  if not ok or secret(v) or v == nil then return nil end
   return v
 end
 

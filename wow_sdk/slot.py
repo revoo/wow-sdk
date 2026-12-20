@@ -40,7 +40,7 @@ class Latest[T]:
     def wait_newer(self, version: int, timeout: float | None = None) -> tuple[int, T] | None:
         """Block until a value newer than `version` exists, or None on timeout."""
         with self._cond:
-            if not self._cond.wait_for(lambda: self._version > version, timeout):
+            if not self._cond.wait_for(lambda: self._version > version and self._value is not None, timeout):
                 return None
             assert self._value is not None
             return self._version, self._value
