@@ -183,6 +183,16 @@ local function word(i, v)
   cells[i]:SetColorTexture((v % 256) / 255, (math.floor(v / 256) % 256) / 255, (math.floor(v / 65536) % 256) / 255, 1)
 end
 
+-- Forever (interface 16001) returns a player's surname as the second result.
+local function unitName(unit)
+  local ok, first, last = pcall(UnitName, unit)
+  if not ok or secret(first) or type(first) ~= "string" then return nil end
+  if not secret(last) and type(last) == "string" and last ~= "" and get(UnitIsPlayer, unit) then
+    return first .. " " .. last
+  end
+  return first
+end
+
 local function writeName(base, name)
   name = type(name) == "string" and name or ""
   for i = 0, CFG.NAME_CELLS - 1 do
@@ -384,7 +394,7 @@ local function paintPlates()
   for i = IDX.PLATES + math.min(n, CFG.MAX_PLATES) * CFG.PLATE_CELLS, IDX.PLATE_NAME_GUID - 1 do word(i, 0) end
   for i = math.min(n, CFG.MAX_PLATES), CFG.MAX_PLATES - 1 do markers[i]:Hide() end
   local unit = #units > 0 and units[math.floor((get(GetTime) or 0) / CFG.NAME_HOLD) % #units + 1]
-  local guid, name = unit and get(UnitGUID, unit), unit and get(UnitName, unit)
+  local guid, name = unit and get(UnitGUID, unit), unit and unitName(unit)
   if type(guid) == "string" and guid ~= "" and type(name) == "string" then
     word(IDX.PLATE_NAME_GUID, hash24(guid)); writeName(IDX.PLATE_NAME, name)
   else
@@ -545,7 +555,7 @@ local function paintFrame()
   word(IDX.XP, clamp24(get(UnitXP, "player"))); word(IDX.XP_MAX, clamp24(get(UnitXPMax, "player")))
   local money = math.max(0, int(get(GetMoney)))
   word(IDX.MONEY_LO, money % CFG.TWO24); word(IDX.MONEY_HI, math.floor(money / CFG.TWO24))
-  writeName(IDX.TARGET_NAME, target and get(UnitName, "target") or "")
+  writeName(IDX.TARGET_NAME, target and unitName("target") or "")
 
   local dura = lowestDurability()
   local meta = (dura and (clamp(dura * 100, 0, 100) + 128) or 0) + st.lastErr * 256 + st.errSeq * 2048

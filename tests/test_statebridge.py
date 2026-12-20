@@ -949,3 +949,16 @@ def test_legacy_strip_stops_sdk_before_paint(lua):
     assert strip.shown is False
     assert strip.OnUpdate is None
     assert "Disable the old StateBridge" in lua.globals().warning
+
+
+def test_forever_surname(lua):
+    lua.execute("""
+        function UnitIsPlayer() return true end
+        function UnitName() return "Theodore", surname end
+        surname = "Oakheart"
+    """)
+    for surname, expected in [("Oakheart", "Theodore Oakheart"), ("", "Theodore"), (None, "Theodore")]:
+        lua.globals().surname = surname
+        lua.execute("frame()")
+        state = read(*_lua_image(lua))
+        assert state is not None and state.target.name == expected
