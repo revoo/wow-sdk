@@ -941,3 +941,11 @@ def test_wire2_real_lua_optional_fields_and_chat(lua) -> None:
     lua.execute("BARS_MADE[1].Hide = function() error('broken widget') end; frame()")
     image, origin = _lua_image(lua)
     assert read(image, origin) is None
+
+
+def test_legacy_strip_stops_sdk_before_paint(lua):
+    strip = next(f for f in lua.globals().ALL.values() if f.OnUpdate)
+    lua.execute("StateBridgeStrip = {}; function print(msg) warning = msg end; frame()")
+    assert strip.shown is False
+    assert strip.OnUpdate is None
+    assert "Disable the old StateBridge" in lua.globals().warning

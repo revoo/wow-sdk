@@ -689,6 +689,14 @@ f:SetScript("OnEvent", function(_, ev, ...)
   st.swingKnown = true; build()
   -- Do NOT unregister UI_ERROR_MESSAGE from UIErrorsFrame; keep Blizzard error text visible.
   strip:SetScript("OnUpdate", function()
+    -- Check after PLAYER_LOGIN so both addon load orders are covered.
+    if StateBridgeStrip then
+      strip:Hide()
+      strip:SetScript("OnUpdate", nil)
+      for i = 0, CFG.MAX_PLATES - 1 do markers[i]:Hide() end
+      print("|cffff5555StateBridgeSDK stopped. Disable the old StateBridge addon and /reload.|r")
+      return
+    end
     word(IDX.PROTOCOL, 0)
     local ok, err = pcall(paintFrame)
     if not ok then st.errors = st.errors + 1; if st.errors <= 3 then print("|cffff5555StateBridgeSDK: " .. tostring(err)) end end
