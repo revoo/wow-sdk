@@ -347,9 +347,10 @@ class WindowCaptureSource(FrameSourceBase):
         def on_frame_arrived(frame: Any, _control: Any) -> None:
             if self._stop.is_set() or self.identity is not identity:
                 return
+            t_captured = self.clock.mono_ns()
             image = np.array(frame.frame_buffer)
             t_ready = self.clock.mono_ns()
-            self.emit(image, t_glass_ns=frame.timespan * 100, t_ready_ns=t_ready, identity=identity)
+            self.emit(image, t_glass_ns=t_captured, t_ready_ns=t_ready, identity=identity)
 
         def on_closed() -> None:
             if self.identity is not identity:
