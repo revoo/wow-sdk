@@ -1,7 +1,7 @@
-"""Injected monotonic and wall-clock time sources.
+"""Injected stopwatch (`mono_ns`) and calendar (`wall_ns`) time sources.
 
-Most callers use `bot.clock` (a `SystemClock` by default) to measure snapshot
-age or elapsed time without worrying about system date changes.
+Most code uses `bot.clock` (a `SystemClock` by default) to measure cooldowns,
+timeouts, and snapshot freshness without being affected by system clock changes.
 """
 
 from __future__ import annotations
@@ -13,72 +13,172 @@ from typing import Protocol
 class Clock(Protocol):
     """Interface for stopwatch (`mono_ns`) and calendar (`wall_ns`) time sources.
 
-    This is similar to a TypeScript `interface` — `bot.clock` uses this type so
-    real runs (`SystemClock`) and tests (`ManualClock`) are interchangeable.
+    Every `WowSDK` session exposes `bot.clock` using this interface so live runs
+    (`SystemClock`) and deterministic offline tests (`ManualClock`) work the
+    exact same way.
+
+    **JavaScript equivalent:** A TypeScript `interface` describing an object with
+    two methods (`mono_ns` and `wall_ns`).
     """
 
     def mono_ns(self) -> int:
-        """Read a stopwatch in nanoseconds (similar to `performance.now()`).
+        """Get the current reading of a continuously advancing clock, in nanoseconds.
 
-        Measures elapsed time independently of system clock or timezone changes.
-        Subtract two readings and divide by `1_000_000` for milliseconds, or
-        `1_000_000_000` for seconds.
+        Think of it as a stopwatch that is always running.
 
-        ```python
-        t0 = bot.clock.mono_ns()
-        elapsed_ms = (bot.clock.mono_ns() - t0) / 1_000_000
-        ```
+        Useful for measuring elapsed time, cooldowns, timeouts, and snapshot age
+        (such as checking whether a saved `GameState` is still fresh). Changing
+        your computer's date, time, or timezone will never affect this clock.
+
+        **JavaScript equivalent:** `performance.now()`, but returning integer
+        nanoseconds instead of floating-point milliseconds.
+
+        **Units:**
+        - `1 second` = `1_000_000_000` nanoseconds (`1e9`)
+        - `1 millisecond` = `1_000_000` nanoseconds (`1e6`)
+
+        Returns:
+            Current monotonic stopwatch reading in nanoseconds (`int`). Only
+            differences between two readings are meaningful — the starting value
+            is arbitrary.
+
+        Example:
+            ```python
+            start = bot.clock.mono_ns()
+
+            # Do some work...
+
+            elapsed_ms = (bot.clock.mono_ns() - start) / 1_000_000
+            print(f"Took {elapsed_ms:.1f} ms")
+            ```
         """
         ...
 
     def wall_ns(self) -> int:
-        """Read Unix epoch wall-clock time in nanoseconds (similar to `Date.now() * 1e6`).
+        """Get the current real-world calendar time as Unix epoch nanoseconds.
 
-        Use for timestamps in logs or displays. Do **not** use for timeouts or
-        snapshot freshness because NTP adjustments can jump it backward or forward.
+        Think of it as the clock on your wall. Use this when you want a human-
+        readable timestamp for logs or saving records.
+
+        **JavaScript equivalent:** `Date.now()`, multiplied by `1_000_000` to get
+        nanoseconds instead of milliseconds.
+
+        Returns:
+            Nanoseconds since January 1, 1970 UTC (`int`).
+
+        Example:
+            ```python
+            import datetime
+
+            now_s = bot.clock.wall_ns() / 1_000_000_000
+            print(datetime.datetime.fromtimestamp(now_s))
+            ```
+
+        Note:
+            Do **not** use `wall_ns()` for cooldowns, timeouts, or snapshot age.
+            Windows time sync (NTP) or daylight saving adjustments can jump wall
+            time forward or backward. Use `mono_ns()` for elapsed time instead.
         """
         ...
 
 
 class SystemClock:
-    """Default clock backed by Python's high-resolution monotonic and wall timers."""
+    """Default real-time clock backed by the operating system.
+
+    Created automatically by `WowSDK()` when you do not pass a custom `clock`.
+    Uses Python's high-resolution stopwatch (`time.perf_counter_ns`) for
+    `mono_ns()` and system calendar time (`time.time_ns`) for `wall_ns()`.
+    """
 
     def mono_ns(self) -> int:
-        """Return `time.perf_counter_ns()` — elapsed stopwatch time in nanoseconds.
+        """Get the current OS stopwatch reading in nanoseconds.
 
-        Similar to `performance.now()`, scaled to integer nanoseconds.
+        Think of it as a continuously running stopwatch unaffected by system
+        clock or timezone changes.
+
+        **JavaScript equivalent:** `performance.now()`, measured in integer
+        nanoseconds instead of milliseconds.
+
+        **Units:**
+        - `1 second` = `1_000_000_000` nanoseconds
+        - `1 millisecond` = `1_000_000` nanoseconds
+
+        Returns:
+            Monotonic timestamp in nanoseconds (`int`). Subtract two readings to
+            measure elapsed time.
         """
         return time.perf_counter_ns()
 
     def wall_ns(self) -> int:
-        """Return `time.time_ns()` — Unix epoch time in nanoseconds."""
+        """Get the current OS calendar time in Unix epoch nanoseconds.
+
+        **JavaScript equivalent:** `Date.now() * 1_000_000`.
+
+        Returns:
+            Nanoseconds since January 1, 1970 UTC (`int`). Use for logs, not
+            timeouts or cooldown timers.
+        """
         return time.time_ns()
 
 
 class ManualClock:
-    """Controllable clock that only advances when `advance()` is called.
+    """Controllable fake clock that stays frozen until you call `advance()`.
 
-    Use in deterministic offline tests with `FakeActuator` so timeouts and
-    freshness checks never depend on real wall time.
+    Pass this into `WowSDK(actuator=FakeActuator(), clock=ManualClock())` when
+    writing offline tests. Time never drifts while a test runs, so freshness
+    checks, rate limits, and timeouts behave identically on every machine.
+
+    **JavaScript equivalent:** Jest/Vitest fake timers (`vi.useFakeTimers()` +
+    `vi.advanceTimersByTime()`).
+
+    Example:
+        ```python
+        clock = ManualClock()
+        clock.advance(500_000_000)  # Jump forward by 500 ms (0.5 seconds)
+        print(clock.mono_ns())      # 500000000
+        ```
     """
 
     def __init__(self, mono_ns: int = 0, wall_ns: int = 1_793_000_000_000_000_000) -> None:
-        """Create a manual clock starting at `mono_ns` and `wall_ns` (both in nanoseconds)."""
+        """Create a frozen manual clock at the given starting timestamps.
+
+        Args:
+            mono_ns: Starting stopwatch value in nanoseconds (default `0`).
+            wall_ns: Starting Unix epoch calendar time in nanoseconds (default
+                `1_793_000_000_000_000_000`).
+        """
         self._mono = mono_ns
         self._wall = wall_ns
 
     def mono_ns(self) -> int:
-        """Return the current manual monotonic timestamp in nanoseconds."""
+        """Return the current frozen stopwatch value in nanoseconds.
+
+        Only changes when `advance()` is called.
+        """
         return self._mono
 
     def wall_ns(self) -> int:
-        """Return the current manual wall-clock timestamp in nanoseconds."""
+        """Return the current frozen calendar time in Unix epoch nanoseconds.
+
+        Only changes when `advance()` is called.
+        """
         return self._wall
 
     def advance(self, ns: int) -> None:
         """Move both `mono_ns()` and `wall_ns()` forward by `ns` nanoseconds.
 
-        Pass `1_500_000_000` to advance by 1.5 seconds.
+        Useful in offline tests to simulate time passing without actually
+        sleeping (for example, testing that a snapshot turns stale after 1.5 s).
+
+        Args:
+            ns: Nanoseconds to add to both clocks. Pass `1_000_000` for 1 ms,
+                `500_000_000` for 0.5 s, or `1_500_000_000` for 1.5 s.
+
+        Example:
+            ```python
+            clock = ManualClock()
+            clock.advance(1_600_000_000)  # 1.6 seconds later -> snapshot is now stale
+            ```
         """
         self._mono += ns
         self._wall += ns

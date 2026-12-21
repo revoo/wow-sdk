@@ -27,18 +27,22 @@ LINE_WALL_YD, SLACK_YD, BACK_YD, BACK_IN_YD = 1.0, 1.5, 4.0, 1.0
 
 @dataclass(frozen=True)
 class Route:
-    """Computed navmesh path returned by `NavMesh.route()` and `bot.find_path()`."""
+    """Walkable navmesh path returned by `bot.find_path()` and `NavMesh.route()`.
+
+    Inspect `.length_yd` to see how far the walk is, or `.corners` to see the
+    turning points around obstacles.
+    """
 
     points: list[Point]
-    """Densified `(north, west)` waypoints spaced along the route (yards)."""
+    """Closely spaced `(north_yards, west_yards)` waypoints along the path (~10 yd apart)."""
     corners: list[Point]
-    """Minimal funnel-smoothed turning corners `(north, west)` (yards)."""
+    """Minimal smoothed turning corners `(north_yards, west_yards)` from start to goal."""
     length_yd: float
-    """Total path length in yards."""
+    """Total walking distance along the route, in **yards**."""
     snapped_yd: float
-    """Distance in yards the goal was snapped to reach the connected navmesh."""
+    """How far (in yards) the requested goal was nudged onto the nearest walkable mesh triangle."""
     drop_yd: float = math.inf
-    """Minimum distance in yards to a cliff/drop edge along the route (`math.inf` if none)."""
+    """Closest distance (in yards) to any cliff or drop edge along this route (`math.inf` if none)."""
 
 
 @dataclass(frozen=True)
@@ -319,10 +323,18 @@ class NavMesh:
         return merged
 
     def route(self, a: Point, b: Point, extra: Callable[[Point], float] | None = None) -> Route | str:
-        """Compute an A* funnel route from `a` to `b` (`(north, west)` in yards).
+        """Find a walkable path from `a` to `b` on this zone's navigation mesh.
 
-        Returns a `Route` on success, or a human-readable error string if start/goal
-        is off the mesh or disconnected.
+        Args:
+            a: Starting `(north_yards, west_yards)` world coordinates.
+            b: Goal `(north_yards, west_yards)` world coordinates.
+            extra: Optional callback `fn(point) -> float` adding extra traversal
+                cost (`>= 0.0`) to discourage routes near custom hazards.
+
+        Returns:
+            A `Route` on success, or a plain-English error `str` explaining why
+            no path could be built (for example, start or goal off the mesh or
+            on disconnected islands).
         """
         sa = self.snap(a)
         if sa is None:

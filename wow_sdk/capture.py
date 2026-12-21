@@ -113,7 +113,12 @@ def verify_game_window(hwnd: int) -> tuple[int, int, str] | None:
 
 
 def find_forever_window() -> GameWindow | None:
-    """Return the visible WoW window running from a `_forever_` directory, if any."""
+    """Find the visible World of Warcraft window running from a `_forever_` folder.
+
+    Returns:
+        A `GameWindow` with `hwnd`, `pid`, `exe`, and client size, or `None` if
+        no matching WoW: Forever window is currently open (or on non-Windows).
+    """
     wins = find_game_windows()
     forever = [w for w in wins if "_forever_" in w.exe.lower()]
     if forever:
@@ -123,7 +128,18 @@ def find_forever_window() -> GameWindow | None:
 
 
 def find_window_by_title(substring: str) -> int | None:
-    """Return the first visible top-level window HWND whose title contains `substring`."""
+    """Find the first visible top-level Windows window whose title contains `substring`.
+
+    Used when you pass `WowSDK(window_title=...)` for read-only capture of a
+    test window or video player.
+
+    Args:
+        substring: Case-sensitive text to look for inside the window title.
+
+    Returns:
+        Windows handle (`HWND` as `int`) of the first matching window, or `None`
+        if none matched (or on non-Windows).
+    """
     if sys.platform != "win32":
         return None
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -164,20 +180,24 @@ def is_minimised(hwnd: int) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Frame:
-    """One captured image frame with its ID and timestamps."""
+    """One raw screenshot captured from WoW, along with its ID and timestamps.
+
+    Returned by `bot.latest_frame_packet()`. Most scripts only need `bot.state()`
+    (already decoded), or `bot.latest_frame()` if you just want the BGR image.
+    """
 
     frame_id: int
-    """Monotonically increasing frame number from the capture source."""
+    """Increasing frame number (`1, 2, 3, ...`) assigned by the capture source."""
     t_glass_ns: int
-    """Monotonic capture timestamp in nanoseconds."""
+    """Monotonic stopwatch timestamp (in nanoseconds) when this frame was captured."""
     wall_ms: float
-    """Approximate Unix epoch capture time in milliseconds."""
+    """Approximate Unix epoch calendar timestamp in milliseconds (like `Date.now()`)."""
     image: np.ndarray
-    """Pixel array with shape `(height, width, 4)` in BGRA `uint8` format."""
+    """Raw pixel array with shape `(height, width, 4)` in BGRA `uint8` format."""
     source: str = "capture"
-    """Source identifier string (e.g. `"capture.window"`)."""
+    """Which capture backend produced this frame (for example `"capture.window"`)."""
     capture_identity: object = None
-    """Opaque identity token linking frames to a specific capture session."""
+    """Internal identity token tying this frame to a verified capture session."""
 
     @property
     def width(self) -> int:

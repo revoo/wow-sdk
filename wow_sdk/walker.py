@@ -18,13 +18,45 @@ CORNER_YD, MUST_YD, BLIND_YD, CLIP_MIN_YD = 2.0, 0.75, (15.0, -30.0, 45.0), 4.0
 
 
 def off_course(here: Point, facing: float, to: Point) -> float:
-    """Radians to turn to face `to`; positive means turn left. Axes are (north, west), CCW from north."""
+    """Calculate how far (in radians) your character needs to turn to face `to`.
+
+    Useful for checking whether you are facing a target or waypoint before
+    casting or walking.
+
+    Args:
+        here: Your current `(north_yards, west_yards)` position (`state.player.pos`).
+        facing: Your current facing in radians CCW from north (`state.player.facing`).
+        to: Destination `(north_yards, west_yards)` point.
+
+    Returns:
+        Signed angle in radians from `-pi` to `+pi`:
+        - Positive (`> 0`) means `to` is to your **left** (turn left).
+        - Negative (`< 0`) means `to` is to your **right** (turn right).
+        - `0.0` means you are facing straight at `to`.
+
+    Example:
+        ```python
+        import math
+
+        if state.player.pos is not None and state.player.facing is not None:
+            angle_rad = off_course(state.player.pos, state.player.facing, (120.0, -45.0))
+            print(f"Off course by {math.degrees(angle_rad):.1f} degrees")
+        ```
+    """
     bearing = math.atan2(to[1] - here[1], to[0] - here[0])
     return (bearing - facing + math.pi) % (2 * math.pi) - math.pi
 
 
 def plate_bearing(facing: float, screen_x: float) -> float:
-    """World bearing (radians CCW from north) of a plate at normalized `screen_x` (-1 left .. +1 right)."""
+    """Estimate the world compass bearing (radians CCW from north) of an on-screen nameplate.
+
+    Args:
+        facing: Your current facing in radians (`state.player.facing`).
+        screen_x: Nameplate horizontal screen position (`-1.0` left .. `0.0` center .. `+1.0` right).
+
+    Returns:
+        Estimated world bearing in radians counter-clockwise from north.
+    """
     return facing - math.atan(screen_x)
 
 
@@ -105,7 +137,19 @@ class Steering(Progress):
         return self.arrive_yd
 
     def keys(self, state: GameState, now_s: float) -> set[str]:
-        """Keys to hold this tick."""
+        """Compute which movement keys to hold on this tick (`w`, `a`, `d`, or `set()`).
+
+        Does **not** press keys itself — pass the returned set to
+        `bot.set_held_keys(...)`.
+
+        Args:
+            state: Current fresh `GameState` snapshot.
+            now_s: Current monotonic stopwatch time in seconds (`bot.now_s()`).
+
+        Returns:
+            Set of key names to hold this tick (empty `set()` once arrived or
+            if position/facing is unavailable).
+        """
         here = state.player.pos
         facing = state.player.facing
         if here is None or facing is None or math.dist(here, self.to) <= self._stop_yd():
@@ -162,13 +206,23 @@ class Steering(Progress):
             self.nearest, self.stall_s = left, 0.0
 
     def stuck(self, state: GameState | None = None) -> bool:
-        """Return `True` if stuck in place or making < 2.0 yd progress toward the goal for 4.0 s."""
+        """Check whether the character stopped making progress toward the waypoint.
+
+        Returns:
+            `True` if forward has been held for 2.0 s without moving 1.0 yd, or
+            if progress toward the goal stalled (< 2.0 yd gained) for 4.0 s.
+        """
         if super().stuck(state):
             return True
         return self.stall_s >= NO_GAIN_S and self.left is not None and self.left > NO_GAIN_YD + self.arrive_yd
 
     def arrived(self, state: GameState) -> bool:
-        """Return `True` when `state.player.pos` is within `arrive_yd` yards of `self.to`."""
+        """Check whether your character has reached within `arrive_yd` yards of `self.to`.
+
+        Returns:
+            `True` if `state.player.pos` is known and within `arrive_yd` yards;
+            `False` otherwise.
+        """
         here = state.player.pos
         return here is not None and math.dist(here, self.to) <= self.arrive_yd
 

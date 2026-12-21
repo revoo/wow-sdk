@@ -11,32 +11,52 @@ type MessageKey = tuple[int, int, int, str | None]
 
 @dataclass(frozen=True, slots=True)
 class PartyMessage:
-    """One completed incoming party chat message assembled from wire 2 cells.
+    """One completed incoming WoW party chat message returned by `bot.party_messages()`.
 
-    Party membership and leader matching are observations only — your code decides
-    who is authorized to issue commands and how to handle own echoes.
+    Each message is assembled from multi-frame pixel chunks in the background
+    and delivered once in arrival order.
+
+    Example:
+        ```python
+        for msg in bot.party_messages():
+            if msg.own is True:
+                continue  # Ignore your own echo
+            if msg.matches_leader is True:
+                print("Leader said:", msg.text)
+        ```
+
+    Note:
+        `matches_leader` and `own` are factual observations only — your code
+        decides who is allowed to give commands and what to do with `msg.text`.
     """
 
     session: int
-    """Addon session ID in which the message arrived."""
+    """Addon session ID when this message arrived (changes on `/reload`)."""
     generation: int
-    """Party roster generation (`0`..`255`) when the message arrived."""
+    """Party roster generation (`0`..`255`) when this message arrived."""
     message_id: int
-    """Addon message ID (`0`..`4095`) used for deduplication."""
+    """Addon-assigned message number (`0`..`4095`) used internally to prevent duplicate delivery."""
     sender_hash: str | None
-    """6-char hex 24-bit hash of the sender GUID (display hint only), or `None` if unknown."""
+    """Short 6-character hex hash of the sender's GUID (display/matching hint), or `None` if unknown."""
     own: bool | None
-    """`True` if sent by your own character (matched in Lua by full GUID), `False` if another player,
-    or `None` if unknown."""
+    """Whether *your own* character sent this message.
+
+    `True` if it is your own echo (matched in Lua by full GUID), `False` if
+    another player sent it, or `None` if unknown. Check `msg.own is True` to
+    avoid reacting to your own party replies.
+    """
     matches_leader: bool | None
-    """`True` if sender matches the paired party leader (compared in Lua by full GUID), `False` if not,
-    or `None` if unknown."""
+    """Whether the sender matches your paired party leader (compared in Lua by full GUID).
+
+    `True` if they match, `False` if another party member sent it, or `None` if
+    unknown. Still check your own authorization policy before acting.
+    """
     truncated: bool
-    """`True` if the wire 2 channel clipped the message at 180 UTF-8 bytes."""
+    """`True` if the original WoW chat line exceeded 180 UTF-8 bytes and was cut off."""
     text: str
-    """Decoded UTF-8 party chat message text (up to 180 bytes)."""
+    """Decoded UTF-8 text of the party message (up to 180 UTF-8 bytes)."""
     receipt_ns: int
-    """Monotonic timestamp in nanoseconds when the final chunk arrived."""
+    """Stopwatch timestamp in nanoseconds (`bot.clock.mono_ns()`) when the final chunk arrived."""
 
 
 @dataclass
@@ -69,14 +89,25 @@ class PartyMessages:
         self.incomplete = 0
 
     def drain(self) -> tuple[PartyMessage, ...]:
-        """Remove and return all queued unread messages once, in arrival order."""
+        """Take and clear all unread messages from the consumer inbox in arrival order.
+
+        Returns:
+            Tuple of `PartyMessage` objects (empty `()` if none queued).
+        """
         with self._lock:
             out = tuple(self._pending)
             self._pending.clear()
             return out
 
     def recent(self, after: int = 0) -> tuple[tuple[int, PartyMessage], ...]:
-        """Return `(sequence, PartyMessage)` pairs newer than `after` without draining the inbox."""
+        """Peek at recent messages newer than sequence `after` without draining the inbox.
+
+        Args:
+            after: Return only `(sequence, message)` pairs with `sequence > after`.
+
+        Returns:
+            Tuple of `(sequence_number, PartyMessage)` pairs (retains up to 128).
+        """
         with self._lock:
             return tuple(item for item in self._recent if item[0] > after)
 

@@ -47,10 +47,24 @@ class Hotkey:
 
 
 def parse_hotkey(text: str) -> Hotkey:
-    """Parse a hotkey string such as `"ctrl+0"` or `"ctrl+shift+p"` into a `Hotkey`.
+    """Turn a readable hotkey string like `"ctrl+0"` or `"ctrl+shift+p"` into a `Hotkey`.
 
-    Supported modifiers: `alt`, `ctrl`, `shift`. Base key must exist in `VK`.
-    Raises `ValueError` for unknown modifiers or keys.
+    Used by `WowSDK(kill_hotkey=...)` to register the global Windows kill switch.
+
+    Args:
+        text: Case-insensitive modifier names (`alt`, `ctrl`, `shift`) joined
+            with `+`, ending in a key name from `VK`.
+
+    Returns:
+        A frozen `Hotkey` with the Win32 modifier bitmask and virtual-key code.
+
+    Raises:
+        ValueError: If any modifier or the final key name is not recognized.
+
+    Example:
+        ```python
+        hk = parse_hotkey("ctrl+0")
+        ```
     """
     *mods, key = text.lower().split("+")
     if key not in VK or any(m not in MODS for m in mods):
@@ -60,13 +74,24 @@ def parse_hotkey(text: str) -> Hotkey:
 
 @dataclass(frozen=True, slots=True)
 class MoveKeys:
-    """Movement key bindings used by `Steering`, `MeshSteering`, `walker_to()`, and `walk_to()`.
+    """Which keyboard keys the steering helpers hold to move forward and turn.
 
-    Key names are normalized to lowercase and validated against `VK`.
+    Pass a custom `MoveKeys` into `WowSDK(move_keys=...)` if you rebind movement
+    keys away from WASD (for example, ESDF). Key names are normalized to
+    lowercase and validated against `VK` immediately.
+
+    Example:
+        ```python
+        from wow_sdk import MoveKeys, WowSDK
+
+        esdf = MoveKeys(forward="e", turn_left="s", turn_right="f")
+        with WowSDK(move_keys=esdf) as bot:
+            ...
+        ```
     """
 
     forward: str = "w"
-    """Key held to move forward (default `"w"`)."""
+    """Key held to run forward (default `"w"`)."""
     turn_left: str = "a"
     """Key held to turn left (default `"a"`)."""
     turn_right: str = "d"

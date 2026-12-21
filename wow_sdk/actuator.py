@@ -109,26 +109,43 @@ class KeyActuator:
 
 
 class FakeActuator(KeyActuator):
-    """In-memory actuator recording key transitions for offline testing (never touches the OS).
+    """In-memory fake keyboard that records key presses for offline tests without touching Windows.
 
-    Pass to `WowSDK(actuator=FakeActuator(), clock=ManualClock())` to test logic
-    safely without WoW or Windows input. Inspect `pressed`, `released`, `tapped`, `events`, and `held`.
+    Pass into `WowSDK(actuator=FakeActuator(), clock=ManualClock())` to test
+    your code safely without running WoW or sending real OS input. After running
+    your logic, inspect `.tapped`, `.pressed`, `.released`, `.events`, or `.held`.
+
+    Example:
+        ```python
+        fake = FakeActuator()
+        clock = ManualClock()
+        with WowSDK(actuator=fake, clock=clock) as bot:
+            ...
+        print("Keys tapped:", fake.tapped)
+        ```
     """
 
     kind = "fake"
 
     def __init__(self, *, focused: bool = True, hands_off: bool = True) -> None:
-        """Create a fake actuator with controllable `focused` and `hands_off` flags (both default `True`)."""
+        """Create a fake keyboard recorder for offline tests.
+
+        Args:
+            focused: Initial simulated window focus state (default `True`). Set
+                `fake.is_focused = False` in a test to simulate alt-tabbing away.
+            hands_off: Initial simulated human modifier state (default `True`).
+                Set `fake.is_hands_off = False` to simulate holding Ctrl/Shift/Alt.
+        """
         super().__init__()
         self.is_focused, self.is_hands_off = focused, hands_off
         self.pressed: list[str] = []
-        """Keys pressed via `_down()`, in order."""
+        """Every key-down recorded, in chronological order (for example `["1", "w"]`)."""
         self.released: list[str] = []
-        """Keys released via `_up()`, in order."""
+        """Every key-up recorded, in chronological order."""
         self.tapped: list[str] = []
-        """Keys completed via `tap()`, in order."""
+        """Every completed `tap()` call, in chronological order."""
         self.events: list[tuple[str, str]] = []
-        """Chronological `("down" | "up", key)` transition tuples."""
+        """Full chronological log of `("down", key)` and `("up", key)` transitions."""
 
     def _down(self, key: str) -> None:
         self.pressed.append(key)

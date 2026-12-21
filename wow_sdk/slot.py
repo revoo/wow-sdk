@@ -8,9 +8,15 @@ from collections.abc import Callable
 
 
 class Latest[T]:
-    """Thread-safe one-slot buffer where the newest value replaces older unread values.
+    """Thread-safe one-slot mailbox where the newest value replaces older unread values.
 
-    Unlike a queue, slow readers never build up a backlog of stale frames or states.
+    Used internally for frames and decoded `GameState` snapshots so a slow loop
+    always reads the *latest* observation instead of working through a stale
+    backlog of old frames.
+
+    Note:
+        Unlike a queue (`deque`), putting a new value discards any previous
+        unread value immediately.
     """
 
     def __init__(self) -> None:
@@ -50,9 +56,15 @@ class Latest[T]:
             return self._version, self._value
 
     def wait_newer(self, version: int, timeout: float | None = None) -> tuple[int, T] | None:
-        """Block until a non-`None` value newer than `version` arrives, or return `None` on timeout.
+        """Block until a non-`None` value newer than `version` arrives, or time out.
 
-        `timeout` is in seconds (`None` waits indefinitely).
+        Args:
+            version: Last version number you already processed (start with `0`).
+            timeout: Maximum seconds to wait (`None` waits forever).
+
+        Returns:
+            `(new_version, value)` when a newer value arrives, or `None` if
+            `timeout` elapsed first.
         """
         with self._cond:
             if not self._cond.wait_for(lambda: self._version > version and self._value is not None, timeout):
