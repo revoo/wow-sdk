@@ -13,6 +13,7 @@ import numpy as np
 
 from .chatlink import PartyMessages
 from .clock import Clock
+from .quests import QuestReader
 from .slot import Latest
 from .types import (
     ActionSlot,
@@ -35,7 +36,7 @@ CELL, MARGIN, BAR_W, BAR_H, BAR_GAP = 8, 4, 500, 10, 4
 BAR_PITCH = BAR_H + BAR_GAP
 MARK, MARK_STRIDE, MARK_TOL = 8, 3, 3
 MAX_PLATES, PLATE_CELLS, NAME_CELLS = 10, 3, 11
-BASE_CELLS, N_CELLS, EXT_Y = 83, 103, 78
+BASE_CELLS, N_CELLS, EXT_Y = 83, 131, 78
 STRIP_W, STRIP_H = BASE_CELLS * CELL, EXT_Y + CELL
 SEARCH_W, SEARCH_H = max(STRIP_W, BAR_W) + 160, STRIP_H + 160
 
@@ -276,7 +277,7 @@ def decode(
     words: list[int], bars: dict[str, float | None], *, t_mono_ns: int = 0, frame_id: int = 0
 ) -> GameState | None:
     """Decode the committed wire envelope and optional observations."""
-    if (len(words) != N_CELLS or words[PROTOCOL] != PROTOCOL_MAGIC
+    if (len(words) not in (103, N_CELLS) or words[PROTOCOL] != PROTOCOL_MAGIC
             or not 0 < words[SESSION] <= FULL24 or words[COMMIT] != words[COUNTER] or t_mono_ns < 0):
         return None
     ext = words[META]
@@ -388,6 +389,7 @@ def decode(
         bonus_offset_known=bonus_known, action_bar_valid=bar_valid,
         leader_sample_valid=leader_valid, leader_source=source, roster_generation=generation,
         leader=leader, chat_transport_valid=chat_valid,
+        quests=QuestReader().feed(tuple(words[103:]), words[COUNTER]) if len(words) > 103 else None,
     )
 
 
@@ -451,7 +453,7 @@ def read(img_bgr: np.ndarray, origin: tuple[int, int], *, t_mono_ns: int = 0, fr
 
 
 def encode(state: GameState) -> list[int]:
-    """Encode a wire 2 test strip. Tests inject party data as raw words."""
+    """Encode a core wire 2 test strip without the rotating Q1 stream. Tests inject party data as raw words."""
     p, t, m, ev = state.player, state.target, state.motion, state.events
     w = [0] * N_CELLS
     for i, c in enumerate(ANCHORS):
@@ -589,6 +591,8 @@ class StateBridgeWorker:
         self._last_id: int | None = None
         self._counter: int | None = None
         self._session: int | None = None
+        self._quests = QuestReader()
+        self._quest_words: tuple[int, ...] = ()
         self._chat_words: tuple[int, ...] = ()
         self._seen_ver = 0
         self.on_invalidated: Callable[[], None] | None = None
@@ -619,10 +623,12 @@ class StateBridgeWorker:
             return None
         words = read_words(img, origin)
         bars = {f"{b.subject}.{b.attribute}": read_bar(img, origin, k) for k, b in enumerate(BARS)}
-        s = decode(words, bars, t_mono_ns=frame.t_glass_ns, frame_id=frame.frame_id)
+        s = decode(words[:103], bars, t_mono_ns=frame.t_glass_ns, frame_id=frame.frame_id)
         if s is None:
             self._origin = None
             return None
+        # Assemble optional pages only after the worker validates session and frame order.
+        self._quest_words = tuple(words[103:])
         self._chat_words = tuple(words[CHAT_START:COMMIT])
         if self._name_session != s.session or (self._counter is not None and self._backward(s.counter)):
             self._names.clear()
@@ -652,6 +658,7 @@ class StateBridgeWorker:
                 self.losses += 1
             self.fault = fault
             self.advanced = False
+            self._quests = QuestReader()
             self.states.clear()
             self.messages.invalidate(reset=reset)
             if reset:
@@ -690,6 +697,7 @@ class StateBridgeWorker:
         with self.publish_lock:
             self.advanced = self.fault is None
             self.fault = None
+            state = replace(state, quests=self._quests.feed(self._quest_words, state.counter))
             self.last_good = state
             self._counter, self._session = state.counter, state.session
             if state.chat_transport_valid and state.roster_generation is not None:

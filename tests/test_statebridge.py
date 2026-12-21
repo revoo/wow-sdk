@@ -962,3 +962,72 @@ def test_forever_surname(lua):
         lua.execute("frame()")
         state = read(*_lua_image(lua))
         assert state is not None and state.target.name == expected
+
+
+def test_quest_pages_lifecycle(lua):
+    from wow_sdk.capture import Frame
+
+    lua.execute("""
+        ids = {41, 42}
+        done = {9,8,7,6,5,4,3,2,1}
+        C_QuestLog = {
+          GetNumQuestLogEntries = function() return #ids + 1, #ids end,
+          GetInfo = function(i)
+            if i == 1 then return {isHeader=true} end
+            return {questID=ids[i-1]}
+          end,
+          GetQuestObjectives = function(id)
+            return {{numFulfilled=have or 0,numRequired=5}, {numRequired=5000}}
+          end,
+          IsComplete = function(id) return id == 41 end,
+          IsFailed = function(id) return id == 42 end,
+          GetAllCompletedQuestIDs = function() return done end
+        }
+        shown = true
+        QuestFrame = {IsShown = function() return shown end}
+        function GetQuestID() return 41 end
+    """)
+    clock = ManualClock()
+    worker = StateBridgeWorker(Latest(), Latest(), clock)
+
+    def sample(t, identity="game"):
+        lua.globals().T = t
+        lua.execute("frame()")
+        image, _ = _lua_image(lua)
+        worker._process(Frame(int(t * 100), clock.mono_ns(), 0, image, capture_identity=identity))
+        state = worker.last_good
+        assert state and state.quests and state.player.health_pct is not None
+        return state.quests
+
+    first = sample(100)
+    assert first.log is None and first.completed is None and first.dialog_id == 41
+    assert sample(100.17).log is None  # missed page one
+    q = sample(100.26)
+    assert q.completed == tuple(range(1, 10))
+    assert q.log and [v.id for v in q.log] == [41, 42]
+    assert q.log[0].complete and q.log[1].failed
+    assert q.log[0].objectives[0].have == 0
+    assert q.log[1].objectives[1].need is None
+    assert sample(100.34, "other").log is None
+    lua.execute("ids = {42}; shown = false; have = 4")
+    changed = sample(101, "other")
+    assert changed.log and changed.log[0].objectives[0].have == 4
+    assert changed.dialog_open is False and changed.dialog_id is None
+    lua.execute("ids = {}; done = {}")
+    empty = sample(132, "other")
+    assert empty.log == () and empty.completed == ()
+    lua.execute("C_QuestLog = nil")
+    unknown = sample(165, "other")
+    assert unknown.log is None and unknown.completed is None
+
+
+def test_bad_quest_extension_never_invalidates_core(lua):
+    from wow_sdk.statebridge import read_words
+
+    lua.execute("frame()")
+    image, origin = _lua_image(lua)
+    words = read_words(image, origin)
+    assert decode(words, {}).quests is not None
+    words[107] ^= 1
+    assert decode(words, {}).quests is None
+    assert decode(words[:103], {}).quests is None

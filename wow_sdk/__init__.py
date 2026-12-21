@@ -27,6 +27,7 @@ from .clock import Clock, ManualClock, SystemClock
 from .interlocks import Interlocks
 from .keys import VK, Hotkey, MoveKeys, parse_hotkey
 from .navmesh import NavMesh, NavMeshManager, NavMeshStore, Roads, Route
+from .questie import QuestieDB
 from .slot import Latest
 from .statebridge import StateBridgeDecoder, StateBridgeWorker
 from .types import (
@@ -78,6 +79,7 @@ __all__ = [
     "PlayerState",
     "Point",
     "Progress",
+    "QuestieDB",
     "RangeState",
     "Reaction",
     "Release",

@@ -218,7 +218,7 @@
           <li>• ~3,000 LOC · plain sync Python</li>
           <li>• Only <code class="text-[var(--code-foreground)]">numpy</code> + <code class="text-[var(--code-foreground)]">windows-capture</code></li>
           <li>• DIY targeting &amp; combat in your loop</li>
-          <li>• 103-cell StateBridge + 8-slot bar</li>
+          <li>• 131-cell StateBridge + 8-slot bar</li>
         </ul>
       </div>
     </aside>
@@ -351,7 +351,7 @@
       <section id="mod-2" class="mod-panel mod-theme-2 hidden space-y-5 min-w-0">
         <header class="hero-header bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-2.5 min-w-0">
           <div class="mod-kicker text-xs uppercase tracking-wider">Module 02 · Perception &amp; Blizzard's Sandbox</div>
-          <h2 class="text-xl sm:text-2xl font-bold tracking-tight text-[var(--foreground)]">Native Lua, Secret Values &amp; the 103-Cell StateBridge</h2>
+          <h2 class="text-xl sm:text-2xl font-bold tracking-tight text-[var(--foreground)]">Native Lua, Secret Values &amp; the 131-Cell StateBridge</h2>
           <p class="text-sm text-[var(--muted-foreground)] leading-relaxed">
             WoW: Forever runs the Classic 1–60 world on Mainline <strong class="text-[var(--foreground)]">12.1.5's Midnight security sandbox</strong> (Interface <code class="text-[var(--code-foreground)]">16001</code>, <code class="text-[var(--code-foreground)]">WOW_PROJECT_ID = 18</code>, 4,025 <code class="text-[var(--code-foreground)]">Secret*</code> API entries). Addon Lua cannot do math on or read <code class="text-[var(--code-foreground)]">Secret Values</code>—but Blizzard lets addons feed them straight into UI widgets. StateBridge draws those widgets as flat pixels and decodes them in pure <code class="text-[var(--code-foreground)]">numpy</code>.
           </p>
@@ -379,10 +379,19 @@
           </div>
         </div>
 
-        <!-- Lab 2B: Live 103-Cell StateBridge Encoder & Inspector -->
+        <section class="my-4 space-y-2">
+<h3 class="font-semibold">Q1 · Reading a quest</h3>
+<p>The interactive lab below covers the original 103 core cells. In game the upper row continues with 28 optional cells. Cells 103–104 identify the quest frame, 105–116 carry one log entry, 117–127 carry up to eight completed IDs, 128–129 describe the visible dialog and 130 checks the quest payload.</p>
+<pre>from wow_sdk import QuestieDB
+db = QuestieDB()
+print(db.quest(7))
+print(db.npc(197))</pre>
+<p>Use the installed Forever baked contract 6 database even with WoW closed. The reader omits runtime corrections. In a running SDK session, check state.quests, then check log and completed independently. None means unavailable or assembling. An empty tuple means known empty. A page rotates about 12 times per second. The log refreshes every half second. History refreshes every 30 seconds outside combat and expires after 60. Progress uses game order. Static objective links are grouped by kind. Match quests by ID.</p>
+</section>
+        <!-- Lab 2B: 103-Cell Core Encoder & Inspector -->
         <div class="card-panel bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 sm:p-5 space-y-4 min-w-0">
           <div class="border-b border-[var(--border)] pb-3">
-            <h3 class="text-base font-semibold text-[var(--foreground)]">Lab 2B · Live 103-Cell StateBridge Encoder &amp; Pixel Inspector</h3>
+            <h3 class="text-base font-semibold text-[var(--foreground)]">Lab 2B · 103-Cell Core Encoder &amp; Pixel Inspector</h3>
             <p class="text-xs text-[var(--muted-foreground)]">Adjust game values below and hover or click any of the <strong class="text-[var(--foreground)]">103 pixel cells (<code class="text-[var(--code-foreground)]">0..102</code>, 664 × 86 px)</strong> to inspect exact RGB math, bit-packing, Lua source, and Python <code class="text-[var(--code-foreground)]">GameState</code> path.</p>
           </div>
 
@@ -1189,8 +1198,8 @@ with WowSDK() as bot:
       { d: 8, name: "Professions, Skill Levels & Recipes", api: "GetProfessions(), GetProfessionInfo(idx), C_TradeSkillUI.*", sdk: "possible", tier: "cell", conf: "docs", recipe: "Possible future implementation. The current pixel array does not transmit this value. Future StateBridge: Classic GetNumTradeSkills is gone; use C_TradeSkillUI." },
 
       // Domain 9: Quests, Dialogs, Popups, Taxi & Mail
-      { d: 9, name: "Quest Log, Objectives & Completion", api: "C_QuestLog.GetNumQuestLogEntries, GetInfo, GetQuestObjectives, IsComplete", sdk: "possible", tier: "cell", conf: "proven", recipe: "Possible future implementation. The current pixel array does not transmit this value. Future StateBridge: Verified working in wow-bot/Quests.lua; rotate quest IDs/progress over time-slotted cells for questing." },
-      { d: 9, name: "Quest Giver Frame State", api: "QUEST_DETAIL, QUEST_PROGRESS, QUEST_COMPLETE, GetNumAvailableQuests", sdk: "possible", tier: "cell", conf: "docs", recipe: "Possible future implementation. The current pixel array does not transmit this value. Future StateBridge: Tells bot when NPC dialog is offering, mid-progress, or ready to turn in a quest." },
+      { d: 9, name: "Quest Log, Objectives & Completion", api: "state.quests.log, state.quests.completed", sdk: "built", tier: "cell", conf: "docs", recipe: "Q1 cells 103-130. Wait for complete pages. Unknown is distinct from an empty tuple. Live verification pending." },
+      { d: 9, name: "Quest Giver Frame State", api: "state.quests.dialog_open, state.quests.dialog_id", sdk: "built", tier: "cell", conf: "docs", recipe: "Q1 cells 128-129. Current frame visibility and ID when known. Offer and turn-in stages are possible future work." },
       { d: 9, name: "NPC Gossip Window Open", api: "GOSSIP_SHOW / GOSSIP_CLOSED, C_GossipInfo.GetOptions()", sdk: "built", tier: "cell", conf: "proven", recipe: "v0.1 Built: Cell 5 bit 20 -> player.gossip_open (option list/text encoding possible in v0.2)." },
       { d: 9, name: "Static Popup Shown & Active Dialog Type (.which)", api: "StaticPopup1:IsShown(), StaticPopup1.which", sdk: "built", tier: "cell", conf: "check", checkId: 14, recipe: "v0.1 Built: Cell 35 bits 22..23 -> player.popup_shown. Possible future implementation. The current pixel array does not transmit .which. The enum ('DEATH', 'PARTY_INVITE', etc.) checked in #14." },
       { d: 9, name: "Flight Paths (Taxi) & Mailbox", api: "TAXIMAP_OPENED, NumTaxiNodes(), MAIL_SHOW, GetInboxNumItems()", sdk: "possible", tier: "cell", conf: "check", recipe: "Possible future implementation. The current pixel array does not transmit this value. Future StateBridge: Standard UI queries for flight-master or mail automation." },

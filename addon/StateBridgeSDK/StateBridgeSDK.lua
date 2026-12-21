@@ -1,4 +1,4 @@
--- StateBridgeSDK wire 2: 103 cells in two rows, five bars and nameplate markers.
+-- StateBridgeSDK wire 2: 103 core cells and 28 optional Q1 cells in two rows, five bars and nameplate markers.
 -- Layout matches wow_sdk/statebridge.py (PROTOCOL_MAGIC = 0x534402). Reads only; sends no input.
 
 local ADDON, NS = ...
@@ -6,7 +6,7 @@ local VERSION = "0.2.0"
 
 local CFG = {
   CELL = 8, MARGIN = 4, BAR_W = 500, BAR_H = 10, BAR_GAP = 4, MARK = 8,
-  MAX_PLATES = 10, PLATE_CELLS = 3, NAME_CELLS = 11, N_CELLS = 103, BASE_CELLS = 83,
+  MAX_PLATES = 10, PLATE_CELLS = 3, NAME_CELLS = 11, N_CELLS = 131, BASE_CELLS = 83,
   NAME_HOLD = 0.1, FALL_MIN_S = 0.3, GCD_MAX = 1.5, WORLD_SCALE = 16,
   FULL24 = 16777215, TWO24 = 16777216, PROTOCOL_MAGIC = 0x534402,
   SKIN_LINE = 393, SKINNABLE = UNIT_SKINNABLE_LEATHER or "Skinnable",
@@ -504,6 +504,107 @@ local function editBits()
   return known and 2 or 0
 end
 
+-- Optional Q1 extension. A missing API or broken quest sample must never stop the main strip.
+local logRows, history, logVersion, doneVersion = nil, nil, 0, 0
+local nextLog, nextHistory, lastLog, lastHistory = 0, 0, "", ""
+local function validNumber(n, limit)
+  return not secret(n) and type(n) == "number" and n >= 0 and n < limit and n == math.floor(n)
+end
+
+local function flagValue(value)
+  if not secret(value) then
+    if value == true or value == 1 then return 2 end
+    if value == false or value == 0 then return 1 end
+  end
+  return 0
+end
+
+local function readLog()
+  local q = C_QuestLog
+  local n, expected = q.GetNumQuestLogEntries()
+  if not validNumber(n, 512) then return end
+  local rows, signature = {}, {}
+  for index = 1, n do
+    local info = q.GetInfo(index)
+    if not info or secret(info.isHeader) then return end
+    if not info.isHeader then
+      local id = info.questID
+      if not validNumber(id, CFG.TWO24) or id == 0 then return end
+      local complete, failed = flagValue(get(q.IsComplete, id)), flagValue(get(q.IsFailed, id))
+      if not secret(info.isComplete) then
+        if info.isComplete == -1 then failed = 2 end
+        if complete == 0 then complete = flagValue(info.isComplete) end
+      end
+      local objs = get(q.GetQuestObjectives, id)
+      local count = type(objs) == "table" and #objs <= 8 and #objs or 15
+      local row = {id, complete + failed * 4 + count * 16}
+      for j = 1, count == 15 and 0 or count do
+        local have, need = objs[j].numFulfilled, objs[j].numRequired
+        row[j + 2] = (validNumber(have, 4095) and have or 4095)
+          + (validNumber(need, 4095) and need or 4095) * 4096
+      end
+      rows[#rows + 1] = row
+      signature[#signature + 1] = table.concat(row, ",")
+    end
+  end
+  if expected ~= nil and (not validNumber(expected, 512) or #rows ~= expected) then return end
+  return rows, table.concat(signature, ";")
+end
+
+local function readHistory()
+  local ids = C_QuestLog.GetAllCompletedQuestIDs()
+  if type(ids) ~= "table" then return end
+  local copy = {}
+  for i, id in ipairs(ids) do
+    if not validNumber(id, CFG.TWO24) or id == 0 then return end
+    copy[i] = id
+  end
+  table.sort(copy)
+  return copy, table.concat(copy, ",")
+end
+
+local function paintQuests()
+  local now = GetTime()
+  if now >= nextLog then
+    nextLog = now + 0.5
+    local ok, rows, key = pcall(readLog)
+    logRows = ok and rows or nil
+    if key ~= lastLog then logVersion, lastLog = logVersion % CFG.FULL24 + 1, key end
+  end
+  if now >= nextHistory and not get(InCombatLockdown) then
+    nextHistory = now + 30
+    local ok, ids, key = pcall(readHistory)
+    history = ok and ids or nil
+    if key ~= lastHistory then doneVersion, lastHistory = doneVersion % CFG.FULL24 + 1, key end
+  end
+  local slot = math.floor(now * 12)
+  local data = {[104] = st.counter}
+  if logRows then
+    local i = slot % math.max(1, #logRows)
+    data[105], data[106] = logVersion, #logRows * 1024 + i
+    for j, value in ipairs(logRows[i + 1] or {}) do data[106 + j] = value end
+  end
+  if history and now < nextHistory + 30 then
+    local offset = (slot % math.max(1, math.ceil(#history / 8))) * 8
+    data[117], data[118], data[119] = doneVersion, #history, offset
+    for j = 1, 8 do data[119 + j] = history[offset + j] end
+  end
+  local shown = QuestFrame and get(QuestFrame.IsShown, QuestFrame)
+  data[129] = flagValue(shown)
+  if shown == true then
+    local id = get(GetQuestID)
+    if validNumber(id, CFG.TWO24) then data[128] = id end
+  end
+  local sum = 0
+  for i = 104, 129 do
+    local v = data[i] or 0
+    word(i, v)
+    sum = (sum * 31 + v) % CFG.TWO24
+  end
+  word(130, sum)
+  word(103, 0x513001)
+end
+
 local function paintFrame()
   for i = 4, 102 do word(i, 0) end
   for i = 1, #bars do bars[i]:Hide() end
@@ -618,6 +719,8 @@ local function paintFrame()
   if not okP then
     word(IDX.PLATE_COUNT, 0); for i = 0, CFG.MAX_PLATES - 1 do markers[i]:Hide() end; error("nameplates: " .. tostring(errP))
   end
+  word(103, 0)
+  pcall(paintQuests)
   word(IDX.COUNTER, st.counter)
   word(102, st.counter)
   word(IDX.PROTOCOL, CFG.PROTOCOL_MAGIC)
@@ -668,6 +771,7 @@ end
 
 local f = CreateFrame("Frame")
 f:SetScript("OnEvent", function(_, ev, ...)
+  if ev == "QUEST_TURNED_IN" then nextHistory, nextLog = 0, 0; history = nil; return end
   if ev == "UI_ERROR_MESSAGE" then onUiError(...) return end
   if ev == "UNIT_COMBAT" then if not pcall(onUnitCombat, ...) then st.inHits = (st.inHits + 1) % 64 end; return end
   if ev == "UNIT_SPELLCAST_SUCCEEDED" or ev == "UNIT_SPELLCAST_FAILED" then
@@ -716,6 +820,7 @@ end)
 
 f:RegisterEvent("PLAYER_LOGIN"); f:RegisterEvent("UI_ERROR_MESSAGE")
 f:RegisterEvent("GROUP_ROSTER_UPDATE")
+pcall(f.RegisterEvent, f, "QUEST_TURNED_IN")
 do
   local castOk = pcall(f.RegisterEvent, f, "PLAYER_TARGET_CHANGED")
   for ev in pairs(CFG.CAST_START) do castOk = pcall(f.RegisterEvent, f, ev) and castOk end

@@ -16,6 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from .quests import Quests
+
 Point = tuple[float, float]  # (world_x = yards north, world_y = yards west)
 Reaction = Literal["hostile", "neutral", "friendly"]
 CdState = Literal["ready", "gcd", "cooling"]
@@ -699,6 +701,9 @@ class GameState:
     """Snapshot of your paired party member and their target, or `None` if solo/ambiguous/unreadable."""
     chat_transport_valid: bool = False
     """`True` when the incoming party-chat pixel group decoded cleanly this frame."""
+
+    quests: Quests | None = None
+    """Optional Q1 observations. Check quests.log and quests.completed separately for None."""
 
     def age_ms(self, now_ns: int) -> float:
         """Calculate how old this snapshot is, in milliseconds.
