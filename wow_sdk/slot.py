@@ -8,14 +8,24 @@ from collections.abc import Callable
 
 
 class Latest[T]:
+    """Thread-safe one-slot buffer where the newest value replaces older unread values.
+
+    Unlike a queue, slow readers never build up a backlog of stale frames or states.
+    """
+
     def __init__(self) -> None:
+        """Create an empty slot starting at version `0`."""
         self._cond = threading.Condition()
         self._version = 0
         self._value: T | None = None
         self._listeners: list[Callable[[], object]] = []
 
     def put(self, value: T) -> int:
-        """Replace the value. Returns its monotonically increasing version."""
+        """Replace the stored value and return its new monotonically increasing version.
+
+        Wakes any threads waiting in `wait_newer()` and calls registered listeners
+        outside the lock.
+        """
         with self._cond:
             self._version += 1
             self._value = value
@@ -30,15 +40,20 @@ class Latest[T]:
         return version
 
     def clear(self) -> None:
+        """Set the stored value to `None` without resetting the version counter."""
         with self._cond:
             self._value = None
 
     def get(self) -> tuple[int, T | None]:
+        """Return `(version, value)` immediately; `value` is `None` when empty or cleared."""
         with self._cond:
             return self._version, self._value
 
     def wait_newer(self, version: int, timeout: float | None = None) -> tuple[int, T] | None:
-        """Block until a value newer than `version` exists, or None on timeout."""
+        """Block until a non-`None` value newer than `version` arrives, or return `None` on timeout.
+
+        `timeout` is in seconds (`None` waits indefinitely).
+        """
         with self._cond:
             if not self._cond.wait_for(lambda: self._version > version and self._value is not None, timeout):
                 return None
@@ -46,11 +61,12 @@ class Latest[T]:
             return self._version, self._value
 
     def listen(self, fn: Callable[[], object]) -> None:
-        """Register a tiny non-blocking callback invoked on the writer thread after every put."""
+        """Register a small, non-blocking callback invoked on the writer thread after each `put()`."""
         with self._cond:
             self._listeners.append(fn)
 
     def unlisten(self, fn: Callable[[], object]) -> None:
+        """Remove a previously registered listener callback if present."""
         with self._cond:
             if fn in self._listeners:
                 self._listeners.remove(fn)

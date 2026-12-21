@@ -28,11 +28,18 @@ FindWindow = Callable[[], int | None]
 
 @dataclass(frozen=True, slots=True)
 class GameWindow:
+    """Metadata for a visible top-level World of Warcraft window (Win32 only)."""
+
     hwnd: int
+    """Windows handle (`HWND`) identifying the window."""
     pid: int
+    """Operating system process ID (`PID`)."""
     exe: str
+    """Full path to the running executable (empty string if unreadable)."""
     client_w: int
+    """Client area width in pixels."""
     client_h: int
+    """Client area height in pixels."""
 
 
 def _exe_path(pid: int) -> str:
@@ -90,6 +97,10 @@ def find_game_windows() -> list[GameWindow]:
 
 
 def verify_game_window(hwnd: int) -> tuple[int, int, str] | None:
+    """Verify `hwnd` is the sole visible, unminimised WoW: Forever (`_forever_\\wow.exe`) window.
+
+    Returns `(hwnd, pid, casefolded_exe)` on success, or `None` if unverified or ambiguous.
+    """
     windows = find_game_windows()
     if len(windows) != 1:
         return None
@@ -134,6 +145,7 @@ def find_window_by_title(substring: str) -> int | None:
 
 
 def is_foreground(hwnd: int | None) -> bool:
+    """Return `True` if `hwnd` is currently the foreground Windows window."""
     if hwnd is None or sys.platform != "win32":
         return False
     user32 = ctypes.windll.user32
@@ -142,6 +154,7 @@ def is_foreground(hwnd: int | None) -> bool:
 
 
 def is_minimised(hwnd: int) -> bool:
+    """Return `True` if `hwnd` is currently minimised (iconic)."""
     if sys.platform != "win32":
         return False
     user32 = ctypes.windll.user32
@@ -151,19 +164,29 @@ def is_minimised(hwnd: int) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Frame:
+    """One captured image frame with its ID and timestamps."""
+
     frame_id: int
+    """Monotonically increasing frame number from the capture source."""
     t_glass_ns: int
+    """Monotonic capture timestamp in nanoseconds."""
     wall_ms: float
-    image: np.ndarray  # H x W x 4 BGRA uint8
+    """Approximate Unix epoch capture time in milliseconds."""
+    image: np.ndarray
+    """Pixel array with shape `(height, width, 4)` in BGRA `uint8` format."""
     source: str = "capture"
+    """Source identifier string (e.g. `"capture.window"`)."""
     capture_identity: object = None
+    """Opaque identity token linking frames to a specific capture session."""
 
     @property
     def width(self) -> int:
+        """Frame width in pixels."""
         return int(self.image.shape[1])
 
     @property
     def height(self) -> int:
+        """Frame height in pixels."""
         return int(self.image.shape[0])
 
 
@@ -181,6 +204,7 @@ class FrameSourceBase:
         self._started_ns = 0
 
     def emit(self, image: np.ndarray, t_glass_ns: int, t_ready_ns: int, *, identity: object = None) -> Frame:
+        """Wrap `image` in a `Frame`, store it in `slot`, clear `error`, and return the `Frame`."""
         self.frame_id += 1
         wall_ms = (self.clock.wall_ns() - (self.clock.mono_ns() - t_glass_ns)) / 1e6
         frame = Frame(self.frame_id, t_glass_ns, wall_ms, image, self.SOURCE, identity)
@@ -191,6 +215,7 @@ class FrameSourceBase:
         return frame
 
     def age_ms(self) -> float | None:
+        """Milliseconds since the last emitted frame, or `None` before the first frame."""
         return None if self.last_ready_ns is None else (self.clock.mono_ns() - self.last_ready_ns) / 1e6
 
     def stalled(self, minimised: bool) -> bool:
@@ -222,21 +247,25 @@ class WindowCaptureSource(FrameSourceBase):
 
     @property
     def healthy(self) -> bool:
+        """`True` when the supervisor thread is alive, actively capturing, and `error` is `None`."""
         return self._thread.is_alive() and self._capturing.is_set() and self.error is None
 
     def verified_hwnd(self) -> int | None:
+        """Return the `HWND` if capture is healthy and matches the unique WoW: Forever window, else `None`."""
         if self.identity is None or self.identity[1] is None or not self.healthy:
             return None
         window = self.identity[1]
         return window[0] if verify_game_window(window[0]) == window else None
 
     def start(self) -> None:
+        """Start the background capture supervisor thread (safe to call if already running)."""
         if not self._thread.is_alive():
             self._stop.clear()
             self._thread = threading.Thread(target=self._supervise, name="capture-supervisor", daemon=True)
             self._thread.start()
 
     def stop(self) -> None:
+        """Stop capturing and join the supervisor thread (waits up to 3.0 s)."""
         self._stop.set()
         if self._thread.is_alive():
             self._thread.join(timeout=3.0)

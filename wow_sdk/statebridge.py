@@ -46,9 +46,14 @@ BAR_BG = (48, 0, 96)
 
 @dataclass(frozen=True, slots=True)
 class BarSpec:
+    """Specification for one 500 px StatusBar in the wire 2 strip."""
+
     subject: str
+    """Bar subject (e.g. `"player"`, `"target"`, `"leader"`, `"leader_target"`)."""
     attribute: str
+    """Attribute name on the subject (e.g. `"health_pct"`, `"power_pct"`)."""
     fill: tuple[int, int, int]
+    """RGB fill colour tuple `(r, g, b)` from `0` to `255`."""
 
 
 BARS = [
@@ -95,12 +100,20 @@ FALL_STEP_S, FULL24, WORLD_SCALE, TWO_PI = 0.25, (1 << 24) - 1, 16, 2 * math.pi
 
 
 class FrameLike(Protocol):
+    """Minimal frame interface accepted by `StateBridgeWorker.decode_frame()`."""
+
     @property
-    def frame_id(self) -> int: ...
+    def frame_id(self) -> int:
+        """Monotonically increasing capture frame number."""
+        ...
     @property
-    def t_glass_ns(self) -> int: ...
+    def t_glass_ns(self) -> int:
+        """Monotonic capture timestamp in nanoseconds."""
+        ...
     @property
-    def image(self) -> np.ndarray: ...
+    def image(self) -> np.ndarray:
+        """Captured pixel array (`H x W x 3` or `H x W x 4` BGR/BGRA `uint8`)."""
+        ...
 
 
 def guid_hash(guid: str) -> str:
@@ -591,6 +604,10 @@ class StateBridgeWorker:
             self._names.pop(next(iter(self._names)))
 
     def decode_frame(self, frame: FrameLike) -> GameState | None:
+        """Locate the wire 2 strip, decode cells/bars, place plate markers, and hydrate cached plate names.
+
+        Returns `None` if anchors, protocol magic, or the committed wire envelope are invalid.
+        """
         img = frame.image
         origin = self._origin
         if origin is not None and not anchors_ok(img, origin):
@@ -620,6 +637,7 @@ class StateBridgeWorker:
         return s
 
     def matches_capture(self, identity: object) -> bool:
+        """Return `True` if `identity` is non-`None` and matches the most recently processed frame source."""
         return identity is not None and self._identity == identity
 
     def _backward(self, counter: int) -> bool:
@@ -700,6 +718,7 @@ class StateBridgeWorker:
                 logger.warning("StateBridge frame decode failed")
 
     def start(self) -> None:
+        """Reset fault state and launch the background decoder thread (safe if already running)."""
         if self._thread is not None and self._thread.is_alive():
             return
         self._invalidate("no_observation", reset=True)
@@ -709,6 +728,7 @@ class StateBridgeWorker:
         self._thread.start()
 
     def stop(self) -> None:
+        """Stop the decoder thread (waits up to 2.0 s) and clear cached observations."""
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)

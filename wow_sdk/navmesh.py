@@ -27,35 +27,49 @@ LINE_WALL_YD, SLACK_YD, BACK_YD, BACK_IN_YD = 1.0, 1.5, 4.0, 1.0
 
 @dataclass(frozen=True)
 class Route:
+    """Computed navmesh path returned by `NavMesh.route()` and `bot.find_path()`."""
+
     points: list[Point]
+    """Densified `(north, west)` waypoints spaced along the route (yards)."""
     corners: list[Point]
+    """Minimal funnel-smoothed turning corners `(north, west)` (yards)."""
     length_yd: float
+    """Total path length in yards."""
     snapped_yd: float
+    """Distance in yards the goal was snapped to reach the connected navmesh."""
     drop_yd: float = math.inf
+    """Minimum distance in yards to a cliff/drop edge along the route (`math.inf` if none)."""
 
 
 @dataclass(frozen=True)
 class Roads:
     """Painted road raster loaded from `roads.npz`."""
 
-    mask: np.ndarray  # float32 (H, W) in 0..1
+    mask: np.ndarray
+    """2D `float32` array `(H, W)` with values `0.0` (off-road) to `1.0` (on-road)."""
     n_max: float
+    """Northernmost world Y coordinate covered by row `0` (yards)."""
     w_max: float
+    """Westernmost world coordinate covered by column `0` (yards)."""
     step: float
+    """Grid cell size in yards per pixel."""
 
     @classmethod
     def load(cls, path: Path) -> Roads | None:
+        """Load `roads.npz` from `path`, or return `None` if the file does not exist."""
         if not path.exists():
             return None
         with np.load(path) as z:
             return cls(z["mask"].astype(np.float32) / 255.0, float(z["n_max"]), float(z["w_max"]), float(z["step"]))
 
     def at(self, p: Point) -> float:
+        """Return road value (`0.0`..`1.0`) at world point `p` (`(north, west)`), or `0.0` outside bounds."""
         r, c = int((self.n_max - p[0]) / self.step), int((self.w_max - p[1]) / self.step)
         h, w = self.mask.shape
         return float(self.mask[r, c]) if 0 <= r < h and 0 <= c < w else 0.0
 
     def on_line(self, a: Point, b: Point) -> bool:
+        """Return `True` if the straight line segment from `a` to `b` stays on road pixels."""
         d = math.dist(a, b)
         n = max(2, math.ceil(d / self.step) + 1)
         for i in range(1, n):
@@ -123,6 +137,7 @@ def _tidy(path: list[Point]) -> list[Point]:
 
 
 def merge(path: list[Point], yd: float) -> list[Point]:
+    """Merge consecutive interior waypoints closer than `yd` yards and re-tidy collinear points."""
     if len(path) <= 2:
         return path
     out = [path[0]]
@@ -139,6 +154,7 @@ def merge(path: list[Point], yd: float) -> list[Point]:
 
 
 def densify(corners: list[Point], step: float = DENSE_YD) -> list[Point]:
+    """Insert evenly spaced points along each segment so spacing is at most `step` yards."""
     out = [corners[0]]
     for a, b in itertools.pairwise(corners):
         k = max(1, math.ceil(math.dist(a, b) / step))
@@ -147,6 +163,7 @@ def densify(corners: list[Point], step: float = DENSE_YD) -> list[Point]:
 
 
 def length(points: list[Point]) -> float:
+    """Return total polyline length in yards across `points`."""
     return sum(math.dist(a, b) for a, b in itertools.pairwise(points))
 
 
@@ -212,6 +229,7 @@ class NavMesh:
         cls, pos: np.ndarray, idx: np.ndarray, geom: tuple[np.ndarray, np.ndarray] | None = None,
         clear: Clearance | None = None, roads: Roads | None = None,
     ) -> NavMesh:
+        """Construct a `NavMesh` from raw vertex positions `(N, 3)` and triangle indices `(M, 3)`."""
         q = np.round(pos.astype(np.float64) * QUANT).astype(np.int64)
         _uq, first, inv = np.unique(q, axis=0, return_index=True, return_inverse=True)
         p = pos[first].astype(np.float64)
@@ -221,6 +239,7 @@ class NavMesh:
 
     @classmethod
     def load(cls, work: Path) -> NavMesh:
+        """Load a prebuilt zone navmesh folder (`mesh.pos.f32`, `mesh.idx.u32`, optional caches)."""
         pos = np.fromfile(work / "mesh.pos.f32", "<f4").reshape(-1, 3)
         idx = np.fromfile(work / "mesh.idx.u32", "<u4").reshape(-1, 3)
         cache, roads = work / "clearance.npz", Roads.load(work / "roads.npz")
@@ -255,6 +274,7 @@ class NavMesh:
     def snap(
         self, p: Point, island: int | None = None, within: float = SNAP_YD, only: bool = False,
     ) -> tuple[int, float] | None:
+        """Return `(triangle_index, distance_yd)` for the nearest triangle within `within` yards, or `None`."""
         cx, cy, r = math.floor(p[0] / CELL_YD), math.floor(p[1] / CELL_YD), math.ceil(within / CELL_YD)
         cand: set[int] = set()
         for a in range(cx - r, cx + r + 1):
@@ -277,6 +297,7 @@ class NavMesh:
         return None if best is None else (best[1], best[2])
 
     def floors(self, p: Point) -> list[float]:
+        """Return sorted mesh floor heights (yards) directly at `(north, west)` point `p`."""
         cx, cy = math.floor(p[0] / CELL_YD), math.floor(p[1] / CELL_YD)
         out: list[float] = []
         for k in self.grid.get((cx, cy), ()):
@@ -298,6 +319,11 @@ class NavMesh:
         return merged
 
     def route(self, a: Point, b: Point, extra: Callable[[Point], float] | None = None) -> Route | str:
+        """Compute an A* funnel route from `a` to `b` (`(north, west)` in yards).
+
+        Returns a `Route` on success, or a human-readable error string if start/goal
+        is off the mesh or disconnected.
+        """
         sa = self.snap(a)
         if sa is None:
             return f"the start ({a[0]:.0f}, {a[1]:.0f}) isn't on the navmesh (within {SNAP_YD:g} yd)"
@@ -352,6 +378,7 @@ class NavMesh:
         return Route(densify(corners), corners, length(corners), moved, float(near.min()))
 
     def penalty(self, p: Point) -> float:
+        """Return edge traversal cost penalty at `p` combining cliff, wall, and off-road weights."""
         dd, dw = self.clear.at(p)
         off = OFF_ROAD_W * (1.0 - self.roads.at(p)) if self.roads is not None else 0.0
         return DROP_W * max(0.0, 1.0 - dd / DROP_COST_YD) ** 2 + WALL_W * max(0.0, 1.0 - dw / WALL_COST_YD) ** 2 + off
@@ -379,9 +406,11 @@ class NavMesh:
         return out
 
     def room(self, p: Point, way: Point, most: float) -> float:
+        """Distance in yards from `p` along unit vector `way` (up to `most`) that stays drop-clear."""
         return self.clear.room(p, way, most, DROP_MARGIN_YD, slack=SLACK_YD)
 
     def clear_line(self, a: Point, b: Point) -> bool:
+        """Return `True` if walking straight from `a` to `b` maintains drop and wall clearance."""
         d = math.dist(a, b)
         if d < 1e-6:
             return True
@@ -389,6 +418,7 @@ class NavMesh:
         return self.clear.room(a, d_vec, d, DROP_MARGIN_YD, wall=LINE_WALL_YD, slack=SLACK_YD) >= d - 0.26
 
     def back_on(self, p: Point) -> Point | None:
+        """Return a safe point slightly inside the nearest mesh edge when `p` is off-mesh, else `None`."""
         got = self.snap(p, within=BACK_YD)
         if got is None or got[1] < 0.05:
             return None
@@ -450,10 +480,12 @@ class NavMesh:
 
 
 def work_for(map_id: int, root: Path | None = None) -> Path:
+    """Return the expected navmesh directory `<root>/<map_id>`."""
     return (root or ROOT) / str(map_id)
 
 
 def built(root: Path | None = None) -> list[int]:
+    """Return sorted `map_id` integers that have a `mesh.pos.f32` file under `root`."""
     r = root or ROOT
     if not r.is_dir():
         return []
@@ -471,12 +503,15 @@ class NavMeshStore:
         self._lock = Lock()
 
     def work_for(self, map_id: int) -> Path:
+        """Return the expected navmesh directory for `map_id` inside `self.root`."""
         return work_for(map_id, self.root)
 
     def built(self) -> list[int]:
+        """Return sorted `map_id` integers available under `self.root`."""
         return built(self.root)
 
     def shared(self, map_id: int | None) -> NavMesh | str:
+        """Load (blocking if needed) and cache the `NavMesh` for `map_id`, or return an error string."""
         if map_id is None:
             return "which zone we're in isn't known yet (no map_id)"
         with self._lock:
@@ -493,6 +528,7 @@ class NavMeshStore:
             return self._loaded[map_id]
 
     def loading(self, map_id: int | None) -> bool:
+        """Return `True` while a background load thread is currently loading `map_id`."""
         return self.enabled and map_id is not None and map_id in self._loading
 
     def walking(self, map_id: int | None) -> NavMesh | None:

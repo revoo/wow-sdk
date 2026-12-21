@@ -25,7 +25,7 @@ from wow_sdk import WowSDK
 with WowSDK() as bot:
     if bot.wait_until(lambda state: True):
         state = bot.state()
-        if state is not None and state.is_fresh(bot.clock.mono_ns()):
+        if state is not None:  # state() already checks the 1,500 ms freshness limit.
             print(state.target.name, state.slot(1).ready, state.leader)
     print(bot.party_messages())
 ```

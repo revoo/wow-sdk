@@ -1,4 +1,8 @@
-"""Thin composition facade (`WowSDK`) combining capture, StateBridge decoding, navmesh, interlocks, and steering."""
+"""Thin composition facade (`WowSDK`) combining capture, StateBridge decoding, navmesh, interlocks, and steering.
+
+Start here: open `with WowSDK() as bot:` to observe WoW safely with input disabled.
+Live input requires `WowSDK(live=True)`, a focused verified WoW: Forever window, and `bot.arm()`.
+"""
 
 from __future__ import annotations
 
@@ -32,37 +36,73 @@ WalkResult = Literal["arrived", "stuck", "interrupted", "timeout", "disarmed", "
 
 @dataclass(frozen=True, slots=True)
 class SDKStatus:
+    """Diagnostic snapshot returned by `bot.status()` for debugging capture, input, and chat."""
+
     capturing: bool
+    """`True` when capture is healthy (or a `FakeActuator` session is started)."""
     capture_error: str | None
+    """Latest capture problem message (e.g. `"game window not found"`), or `None` when healthy."""
     protocol: int | None
+    """Active wire protocol version (`2`) when a fresh state is available, else `None`."""
     state_age_ms: float | None
+    """Age in milliseconds of the last good decoded state, or `None` if none has arrived yet."""
     observation_fault: str | None
+    """Why `state()` is currently `None` (`"no_observation"`, `"decode_loss"`, `"stale_perception"`),
+    or `None` when a valid fresh state is present."""
     progressing: bool
+    """`True` when the addon's render counter has advanced across consecutive valid frames."""
     focused: bool
+    """`True` when the verified WoW: Forever window is currently in the foreground."""
     armed: bool
+    """`True` if input is currently armed and eligible to send keystrokes."""
     generation: int
+    """Counter incremented on every arm or disarm to invalidate stale actions from earlier sessions."""
     dry_run: bool
+    """`True` when observing only (neither `live=True` nor `FakeActuator`)."""
     kill_healthy: bool
+    """`True` when the global kill hotkey listener is registered and running (or using a fake actuator)."""
     held_keys: tuple[str, ...]
+    """Sorted tuple of key names the actuator currently considers held down."""
     last_refusal: str | None
+    """Most recent refusal reason (e.g. `"dry_run"`, `"focus_lost"`, `"chat_open"`, `"rate_limit"`), or `None`."""
     last_error: str | None
+    """Most recent latched error (e.g. `"release_uncertain"`, `"input_error"`, `"submitted_*"`), or `None`."""
     disarm_reason: str | None
+    """Reason for the most recent disarm (e.g. `"disarmed"`, `"manual"`, `"kill"`, `"stopped"`), or `None`."""
     observation_losses: int
+    """Count of transitions from valid observations into an invalid/stale fault state."""
     chat_dropped: int
+    """Incoming party messages dropped because the 128-item consumer inbox filled up."""
     chat_gaps: int
+    """Detected missing wire 2 chat frame numbers (indicating skipped addon updates)."""
     chat_incomplete: int
+    """Partial incoming party messages discarded due to timeout, corruption, or reset."""
 
 
 @dataclass(frozen=True, slots=True)
 class InputResult:
+    """Record of one attempted input call (`tap`, `set_held_keys`, or `send_party`).
+
+    `sent=True` only proves delivery at the OS boundary (or recording on a fake actuator).
+    It does **not** prove WoW cast a spell or that another player received a chat line.
+    """
+
     id: int
+    """Monotonically increasing result ID within this `WowSDK` instance."""
     t_mono_ns: int
+    """Monotonic timestamp in nanoseconds when the result was recorded."""
     frame_id: int | None
+    """Latest fresh capture `frame_id` at the time of recording, or `None` if unavailable."""
     operation: str
+    """Operation name: `"tap"`, `"hold"`, or `"send_party"`."""
     keys: tuple[str, ...]
+    """Sorted tuple of keys involved (empty tuple for `"send_party"`)."""
     sent: bool
+    """`True` if accepted/delivered (or submit key sent for `send_party`); `False` if refused/failed."""
     reason: str | None
+    """Refusal or error code when `sent` is `False`, or `None` on success."""
     recorded: bool
+    """`True` if executed against a `FakeActuator` (offline test); `False` for live/dry-run."""
 
 
 class _ChatAbort(Exception):
@@ -70,7 +110,22 @@ class _ChatAbort(Exception):
 
 
 class WowSDK:
-    """Class-agnostic synchronous hardware abstraction facade for WoW: Forever."""
+    """Synchronous hardware abstraction layer for WoW: Forever (Interface 16001).
+
+    Opens in **read-only, disarmed mode** by default. Use Python's `with` statement
+    (similar to a guaranteed `try { ... } finally { bot.stop(); }` in JS) so capture,
+    background threads, and held keys are always cleaned up on exit or error:
+
+    ```python
+    from wow_sdk import WowSDK
+
+    with WowSDK() as bot:
+        if bot.wait_until(lambda s: s.target.exists, timeout_s=5.0):
+            state = bot.state()
+            if state is not None:  # Python's None is like JS null.
+                print(state.target.name, state.player.health_pct)
+    ```
+    """
 
     def __init__(
         self,
@@ -85,16 +140,40 @@ class WowSDK:
         live: bool = False,
         cap_s: float | None = None,
     ) -> None:
+        """Configure a `WowSDK` session (does not start capture until `start()` or `with`).
+
+        Defaults to **read-only dry-run mode** — no keys can be sent unless you pass
+        `live=True` (Windows only) and later call `arm()` while WoW is focused.
+
+        Parameters:
+            navmesh_dir: Folder with `<map_id>/` navmesh files. Defaults to `"runs/navmesh"`.
+            move_keys: Movement bindings for steering helpers (`MoveKeys(forward="w", ...)`).
+            kill_hotkey: Global emergency disarm shortcut (default `"ctrl+0"`).
+            max_hz: Maximum capture rate in frames per second (default `30.0`).
+            actuator: Pass a `FakeActuator` for offline testing (cannot be combined with `live=True`).
+            clock: Custom `Clock` for tests (defaults to `SystemClock`).
+            window_title: Capture-only title substring override (disables live input even if `live=True`).
+            live: Keyword-only opt-in enabling Windows live input (default `False`).
+            cap_s: Optional max armed duration in seconds before auto-disarm (`None` = no limit).
+
+        Raises:
+            ValueError: If `actuator` is not a `FakeActuator`, is combined with `live=True`,
+                or `kill_hotkey` contains an unknown key/modifier.
+            RuntimeError: If `live=True` on a non-Windows platform.
+        """
         if actuator is not None and (not isinstance(actuator, FakeActuator) or live):
             raise ValueError("actuator injection is for offline recording only")
         if live and sys.platform != "win32":
             raise RuntimeError("live input requires Windows")
         self.clock: Clock = clock if clock is not None else SystemClock()
+        """Stopwatch (`mono_ns`) and calendar (`wall_ns`) clock used by this session."""
         self.move_keys: MoveKeys = move_keys if move_keys is not None else MoveKeys()
+        """Movement key bindings used by `walker_to()` and `walk_to()`."""
         self._frame_slot: Latest[Frame] = Latest()
         self._state_slot: Latest[GameState] = Latest()
         self._worker = StateBridgeWorker(self._frame_slot, self._state_slot, self.clock)
         self.navmeshes = NavMeshStore(Path(navmesh_dir) if navmesh_dir is not None else Path("runs/navmesh"))
+        """Per-zone navmesh cache and background loader."""
         self._release = Release()
         self._last_tick_ns: int | None = None
 
@@ -135,23 +214,41 @@ class WowSDK:
 
     @property
     def interlocks(self) -> Interlocks:
+        """Access the internal `Interlocks` tracker (offline `FakeActuator` sessions only).
+
+        Raises `AttributeError` in live or dry-run sessions; use `status()` instead.
+        """
         if self._fake is None:
             raise AttributeError("live interlocks are internal; use status()")
         return self._interlocks
 
     @property
     def frame_slot(self) -> Latest[Frame]:
+        """Inject synthetic `Frame` objects during offline `FakeActuator` tests.
+
+        Raises `AttributeError` in live or dry-run sessions.
+        """
         if self._fake is None:
             raise AttributeError("frame injection requires FakeActuator")
         return self._frame_slot
 
     @property
     def state_slot(self) -> Latest[GameState]:
+        """Inject synthetic `GameState` snapshots during offline `FakeActuator` tests.
+
+        Raises `AttributeError` in live or dry-run sessions.
+        """
         if self._fake is None:
             raise AttributeError("state injection requires FakeActuator")
         return self._state_slot
 
     def start(self) -> None:
+        """Start the decoder, Windows capture (if applicable), kill listener (`live=True`), and safety watchdog.
+
+        Safe to call more than once; repeated calls while started do nothing.
+        Always pair with `stop()`, or prefer `with WowSDK() as bot:` which calls both automatically.
+        Input always starts **disarmed**.
+        """
         with self._lifecycle:
             if self._started:
                 return
@@ -173,6 +270,10 @@ class WowSDK:
                 raise
 
     def stop(self) -> None:
+        """Disarm, attempt to release all held keys, stop all background threads, and clear frames.
+
+        Called automatically when exiting a `with WowSDK() as bot:` block.
+        """
         with self._lifecycle:
             self._stop()
 
@@ -194,10 +295,12 @@ class WowSDK:
                 self._started = False
 
     def __enter__(self) -> WowSDK:
+        """Called on entering `with WowSDK() as bot:`; starts capture/decoding and returns `self`."""
         self.start()
         return self
 
     def __exit__(self, *_exc: object) -> None:
+        """Called on leaving `with WowSDK() as bot:` (even on exceptions); disarms, releases keys, and stops."""
         self.stop()
 
     def _kill(self) -> None:
@@ -245,10 +348,37 @@ class WowSDK:
         return None
 
     def arm_blocker(self, *, require_focus: bool = True) -> str | None:
+        """Return the reason `arm()` would currently refuse, or `None` if all safety gates pass.
+
+        Common codes: `"dry_run"`, `"kill_unavailable"`, `"capture_unavailable"`,
+        `"window_unverified"`, `"no_progress"`, `"stale_perception"`, `"decode_loss"`,
+        `"chat_open"`, `"chat_unknown"`, `"modifiers_down"`, `"focus_lost"`,
+        `"release_uncertain"`, `"time_cap"`.
+
+        Pass `require_focus=False` to check everything except window focus.
+        """
         with self._dispatch:
             return self._blocker(require_focus=require_focus)
 
     def arm(self, *, expected_generation: int | None = None) -> None:
+        """Enable live (or fake) input if every safety gate passes right now.
+
+        Does not throw on refusal — **always check `bot.armed` afterwards** (and inspect
+        `bot.status().last_refusal` if `False`).
+
+        Requires: `live=True` (or `FakeActuator`), healthy kill hotkey, healthy capture
+        of the uniquely verified WoW: Forever window, advancing fresh observations,
+        known-closed chat edit box, no modifier keys held, and window focus.
+
+        If `expected_generation` is given and no longer matches `status().generation`,
+        the call is ignored (prevents delayed arming after a disarm or kill).
+
+        ```python
+        bot.arm()
+        if not bot.armed:
+            print("Arm refused:", bot.status().last_refusal)
+        ```
+        """
         with self._dispatch:
             if expected_generation is not None and expected_generation != self._interlocks.generation:
                 return
@@ -263,6 +393,11 @@ class WowSDK:
                 self._last_refusal = None
 
     def disarm(self, reason: str = "manual") -> None:
+        """Disable input immediately, bump `generation`, and attempt to release all held keys.
+
+        Safe to call even when already disarmed. Releasing keys cannot cancel native
+        in-game `/follow` or auto-run.
+        """
         with self._dispatch:
             self._interlocks.disarm(reason)
             self.release_all()
@@ -287,16 +422,33 @@ class WowSDK:
 
     @property
     def armed(self) -> bool:
+        """`True` if input is currently armed and eligible to send keystrokes."""
         return self._interlocks.armed
 
     @property
     def running(self) -> bool:
+        """Compatibility alias for `armed` (does **not** indicate whether capture is running).
+
+        Check `bot.status().capturing` to see if capture is active.
+        """
         return self.armed
 
     def now_s(self) -> float:
+        """Return monotonic elapsed time in seconds (`self.clock.mono_ns() / 1e9`)."""
         return self.clock.mono_ns() / 1e9
 
     def state(self) -> GameState | None:
+        """Return the latest reliable snapshot immediately, or `None` if unavailable or stale.
+
+        Already checks freshness (default 1,500 ms) and verifies capture health and
+        counter alignment. Call it again for newer data — a saved snapshot never mutates.
+
+        ```python
+        state = bot.state()
+        if state is not None:  # Python's None is similar to JavaScript's null.
+            print(state.target.name)
+        ```
+        """
         if self._fake is None:
             capture = self._capture
             if capture is None or not capture.healthy or not self._worker.matches_capture(capture.identity):
@@ -307,23 +459,49 @@ class WowSDK:
         return state if state is not None and state.is_fresh(self.clock.mono_ns()) else None
 
     def latest_frame_packet(self) -> Frame | None:
+        """Return the newest captured `Frame` (including `frame_id`, timestamps, and BGRA image), or `None`."""
         return self._frame_slot.get()[1]
 
     def latest_frame(self) -> np.ndarray | None:
+        """Return the newest captured screenshot as an `H x W x 3` BGR NumPy array, or `None`.
+
+        Useful for optional OpenCV experiments (`wow-sdk` itself does not require `cv2` at runtime).
+        """
         frame = self.latest_frame_packet()
         return None if frame is None else frame.image[..., :3]
 
     def party_messages(self) -> tuple[PartyMessage, ...]:
+        """Drain and return all unread completed party messages once, in arrival order.
+
+        **Side effect:** Clears the consumer inbox so each message is delivered once.
+        Queue holds up to 128 messages; if full, oldest messages drop (`status().chat_dropped`).
+        Use `recent_party_messages()` for non-destructive observer access (e.g. a dashboard).
+        """
         return self._worker.messages.drain()
 
     def recent_party_messages(self, after: int = 0) -> tuple[tuple[int, PartyMessage], ...]:
+        """Return `(sequence_number, PartyMessage)` pairs newer than `after` without draining the inbox.
+
+        Safe for multiple viewers/dashboards — never consumes messages from `party_messages()`.
+        Retains at most the latest 128 messages.
+        """
         return self._worker.messages.recent(after)
 
     def recent_input_results(self, after: int = 0) -> tuple[InputResult, ...]:
+        """Return `InputResult` records with `id > after` (keeps the latest 256 attempts)."""
         with self._dispatch:
             return tuple(result for result in self._input_results if result.id > after)
 
     def status(self) -> SDKStatus:
+        """Return a diagnostic `SDKStatus` snapshot explaining capture, state, arming, refusals, and chat health.
+
+        Check this first when `bot.state()` returns `None` or an input call returns `False`:
+
+        ```python
+        st = bot.status()
+        print(st.observation_fault, st.capture_error, st.last_refusal, st.last_error)
+        ```
+        """
         capture, actuator = self._capture, self._actuator
         focused = actuator.focused() if actuator else is_foreground(capture.verified_hwnd() if capture else None)
         with self._dispatch:
@@ -344,12 +522,21 @@ class WowSDK:
             )
 
     def navmesh(self, map_id: int | None = None) -> NavMesh | None:
+        """Return the loaded `NavMesh` for `map_id` (or current player map), or start loading it in the background.
+
+        Returns `None` while loading or if no mesh exists under `navmesh_dir`. Never blocks on disk I/O.
+        """
         if map_id is None:
             s = self.state()
             map_id = s.player.map_id if s is not None else None
         return self.navmeshes.walking(map_id)
 
     def find_path(self, to: Point, *, extra_cost: Callable[[Point], float] | None = None) -> Route | str:
+        """Compute a navmesh `Route` from the player's current position to `to` (`(north, west)` in yards).
+
+        May load the zone's mesh synchronously on first call. Returns a human-readable error string
+        if player position is unknown, no mesh exists, or no path connects start and goal.
+        """
         s = self.state()
         if s is None or s.player.pos is None:
             return "player position unknown"
@@ -388,6 +575,18 @@ class WowSDK:
         self.disarm(self._last_error)
 
     def set_held_keys(self, keys: set[str], *, _generation: int | None = None) -> bool:
+        """Replace the currently held keys with `keys` (case-insensitive names from `VK`).
+
+        Keys removed since the last call are released first. New key-downs count against
+        the sliding 20-downs/second budget and require `live=True` (or `FakeActuator`),
+        `arm()`, focus, closed chat, and released modifiers. Passing `set()` releases holds.
+
+        Returns `True` if accepted at the OS boundary (or recorded on a fake actuator),
+        `False` if refused (check `status().last_refusal`). Note that `set_held_keys(set())`
+        succeeds even when disarmed or in dry-run so cleanup always works.
+
+        Raises `ValueError` if any key name is not in `VK`.
+        """
         want = {key.lower() for key in keys}
         if unknown := want - VK.keys():
             raise ValueError(f"unknown key: {min(unknown)!r}")
@@ -422,6 +621,18 @@ class WowSDK:
             return self._record("hold", want, None)
 
     def tap(self, key: str) -> bool:
+        """Press and release one key (case-insensitive name from `VK`).
+
+        Live taps hold the key for ~30 ms (`TAP_HOLD_S`) using Win32 hardware scan codes
+        so WoW recognizes the input. Counts as 1 down against the 20-downs/second budget.
+
+        Returns `True` when down and up were delivered at the OS boundary (or recorded
+        on a fake actuator). This does **not** prove WoW cast a spell or acted on it —
+        check subsequent `GameState` observations (e.g. `casts_ok_seq` or cooldowns).
+        Returns `False` if refused (check `status().last_refusal`).
+
+        Raises `ValueError` if `key` is not in `VK`.
+        """
         k = key.lower()
         if k not in VK:
             raise ValueError(f"unknown key: {k!r}")
@@ -464,16 +675,21 @@ class WowSDK:
         return nullcontext(None) if self._fake is not None else temporary_text(text)
 
     def send_party(self, text: str) -> bool:
-        """Attempt one /p message in focused WoW. Requires live=True and arm().
+        """Attempt one `/p <text>` message in focused WoW. Requires `live=True` and `arm()`.
 
-        Pass plain text only, up to 180 UTF-8 bytes. Invalid text raises ValueError.
-        Uses Enter, clipboard paste and Enter. Keep hands off until it returns.
-        The clipboard must be empty or plain text. A newer copy takes priority.
+        Pass one printable plain-text line up to 180 UTF-8 bytes with no leading `/`.
+        Invalid text raises `ValueError`. Sequence: Enter -> paste `/p <text>` -> Enter,
+        waiting up to 1.5 s per step for advancing observations and edit-box state changes.
+        Keep hands off the keyboard until it returns. Reserves 4 events in the 20/s budget.
 
-        True means the submit key was sent, not that another player received it.
-        False means no confirmed submission. Check status().last_refusal and the
-        game before trying again. An interrupted operation can leave chat open.
-        No automatic retries. Fake sessions never touch the system clipboard.
+        The Windows clipboard must be empty or plain text; images/rich text are refused
+        (`clipboard_not_plain_text`). Earlier text is restored unless you copied something
+        newer during the call (`clipboard_changed`). Fake sessions never touch the clipboard.
+
+        Returns `True` when the submit Enter key was sent — **not** proof that WoW sent
+        the line or that a party member saw it. Returns `False` on refusal or interruption
+        (disarms and sets `status().last_refusal`; an interrupted call can leave a draft
+        open in chat). No automatic retries.
         """
         if (not isinstance(text, str) or not text.strip() or text.lstrip().startswith("/")
                 or not text.isprintable() or len(text.encode("utf-8")) > 180):
@@ -546,6 +762,11 @@ class WowSDK:
             self._stopped.wait(0.01)
 
     def release_all(self) -> None:
+        """Attempt to release every key the actuator considers held down, even across faults.
+
+        If a key-up fails, sets `status().last_error = "release_uncertain"` and disarms.
+        Cannot cancel native in-game `/follow` or auto-run.
+        """
         with self._dispatch:
             self._taps.clear()
             if self._actuator is not None:
@@ -557,6 +778,12 @@ class WowSDK:
                         self._interlocks.disarm(self._last_error)
 
     def walker_to(self, to: Point, *, arrive_yd: float = 3.0, use_mesh: bool = True) -> MeshSteering | Steering:
+        """Build a tick-by-tick steering helper toward `to` (`(north, west)` in yards).
+
+        Returns `MeshSteering` if a loaded navmesh has a multi-corner route, otherwise
+        straight-line `Steering`. `arrive_yd` is the stopping radius in yards (default `3.0`).
+        Call `walker.keys(state, bot.now_s())` each tick and pass the result to `set_held_keys()`.
+        """
         s = self.state()
         mesh = self.navmesh(s.player.map_id if s is not None else None) if use_mesh else None
         steer, _, _ = steer_to(
@@ -565,6 +792,10 @@ class WowSDK:
         return steer
 
     def sleep_tick(self, hz: float = 20.0) -> float:
+        """Sleep the remaining time budget for one loop tick at `hz` (default `20.0` = 50 ms) and return `now_s()`.
+
+        With `ManualClock`, advances the clock by one period immediately instead of sleeping.
+        """
         period_ns = max(1, int(1_000_000_000 / hz))
         if isinstance(self.clock, ManualClock):
             self.clock.advance(period_ns)
@@ -583,6 +814,19 @@ class WowSDK:
         self, to: Point, *, arrive_yd: float = 3.0, use_mesh: bool = True, sidesteps: int = 3,
         stop_if: Callable[[GameState], bool] | None = None, timeout_s: float | None = None,
     ) -> WalkResult:
+        """Blocking helper that steers to `to` (`(north, west)` in yards) at 20 Hz and releases keys on exit.
+
+        Returns one of: `"arrived"`, `"stuck"`, `"interrupted"`, `"timeout"`, `"disarmed"`, `"no_position"`.
+        Requires `arm()` before calling; returns `"disarmed"` immediately otherwise.
+
+        Parameters:
+            to: Destination `(world_x=north, world_y=west)` in yards.
+            arrive_yd: Stopping radius in yards (default `3.0`).
+            use_mesh: Upgrade to navmesh routing when loaded (default `True`).
+            sidesteps: Max alternating blind sidesteps when stuck (default `3`).
+            stop_if: Optional predicate receiving `GameState`; returning `True` stops with `"interrupted"`.
+            timeout_s: Optional timeout in seconds (`None` = no timeout).
+        """
         generation = self._interlocks.generation
         start_s, rounder, sub = self.now_s(), Rounder(), None
         s0 = self.state()
@@ -645,6 +889,15 @@ class WowSDK:
                     self.release_all()
 
     def wait_until(self, predicate: Callable[[GameState], bool], *, timeout_s: float = 5.0, hz: float = 20.0) -> bool:
+        """Poll `bot.state()` at `hz` until `predicate(state)` returns `True` or `timeout_s` elapses.
+
+        Works while disarmed (read-only). Returns `True` if matched in time, `False` on timeout.
+
+        ```python
+        if bot.wait_until(lambda s: s.target.exists, timeout_s=5.0):
+            print("Target selected!")
+        ```
+        """
         deadline = self.now_s() + timeout_s
         while True:
             s = self.state()

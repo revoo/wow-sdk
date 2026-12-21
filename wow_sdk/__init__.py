@@ -1,4 +1,18 @@
-"""wow-sdk: Class-agnostic hardware abstraction layer SDK for WoW: Forever."""
+"""wow-sdk: Class-agnostic hardware abstraction layer SDK for WoW: Forever.
+
+Start with `WowSDK` inside a `with` block to read typed `GameState` snapshots
+and party messages without sending any input. Live keystrokes require explicit
+`WowSDK(live=True)` opt-in, a focused verified WoW: Forever window, and `arm()`.
+
+```python
+from wow_sdk import WowSDK
+
+with WowSDK() as bot:
+    state = bot.state()
+    if state is not None:  # Python's None is similar to JavaScript's null.
+        print(state.target.name, state.player.health_pct)
+```
+"""
 
 from __future__ import annotations
 

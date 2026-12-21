@@ -11,15 +11,32 @@ type MessageKey = tuple[int, int, int, str | None]
 
 @dataclass(frozen=True, slots=True)
 class PartyMessage:
+    """One completed incoming party chat message assembled from wire 2 cells.
+
+    Party membership and leader matching are observations only — your code decides
+    who is authorized to issue commands and how to handle own echoes.
+    """
+
     session: int
+    """Addon session ID in which the message arrived."""
     generation: int
+    """Party roster generation (`0`..`255`) when the message arrived."""
     message_id: int
+    """Addon message ID (`0`..`4095`) used for deduplication."""
     sender_hash: str | None
+    """6-char hex 24-bit hash of the sender GUID (display hint only), or `None` if unknown."""
     own: bool | None
+    """`True` if sent by your own character (matched in Lua by full GUID), `False` if another player,
+    or `None` if unknown."""
     matches_leader: bool | None
+    """`True` if sender matches the paired party leader (compared in Lua by full GUID), `False` if not,
+    or `None` if unknown."""
     truncated: bool
+    """`True` if the wire 2 channel clipped the message at 180 UTF-8 bytes."""
     text: str
+    """Decoded UTF-8 party chat message text (up to 180 bytes)."""
     receipt_ns: int
+    """Monotonic timestamp in nanoseconds when the final chunk arrived."""
 
 
 @dataclass
@@ -31,6 +48,12 @@ class _Partial:
 
 
 class PartyMessages:
+    """Reassembles chunked wire 2 party chat frames into `PartyMessage` records.
+
+    Maintains a single-consumer inbox (`drain()`) and a non-destructive observer ring
+    (`recent()`), both bounded to 128 messages.
+    """
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._pending: deque[PartyMessage] = deque(maxlen=128)
@@ -46,16 +69,19 @@ class PartyMessages:
         self.incomplete = 0
 
     def drain(self) -> tuple[PartyMessage, ...]:
+        """Remove and return all queued unread messages once, in arrival order."""
         with self._lock:
             out = tuple(self._pending)
             self._pending.clear()
             return out
 
     def recent(self, after: int = 0) -> tuple[tuple[int, PartyMessage], ...]:
+        """Return `(sequence, PartyMessage)` pairs newer than `after` without draining the inbox."""
         with self._lock:
             return tuple(item for item in self._recent if item[0] > after)
 
     def invalidate(self, *, reset: bool = False) -> None:
+        """Discard any in-progress partial message; when `reset=True`, also clear queues and dedup history."""
         self._discard_partial()
         self._discarded = None
         self._last_frame = None
@@ -72,10 +98,12 @@ class PartyMessages:
             self._partial = None
 
     def expire(self, now_ns: int) -> None:
+        """Discard any partial multi-chunk message older than 3 seconds."""
         if self._partial is not None and now_ns - self._partial.started_ns > 3_000_000_000:
             self._discard_partial()
 
     def feed(self, words: tuple[int, ...], session: int, generation: int, now_ns: int) -> None:
+        """Ingest one wire 2 chat cell group (13 words) and enqueue completed messages."""
         if generation != self._generation:
             self.invalidate()
             self._generation = generation

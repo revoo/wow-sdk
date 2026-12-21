@@ -36,12 +36,22 @@ MODS: dict[str, int] = {"alt": 0x1, "ctrl": 0x2, "shift": 0x4}
 
 @dataclass(frozen=True, slots=True)
 class Hotkey:
+    """Parsed global hotkey combination returned by `parse_hotkey()`."""
+
     text: str
+    """Original hotkey text (e.g. `"ctrl+0"`)."""
     mods: int
+    """Bitmask of Win32 modifier flags (`alt=0x1`, `ctrl=0x2`, `shift=0x4`)."""
     vk: int
+    """Win32 virtual-key code for the base key."""
 
 
 def parse_hotkey(text: str) -> Hotkey:
+    """Parse a hotkey string such as `"ctrl+0"` or `"ctrl+shift+p"` into a `Hotkey`.
+
+    Supported modifiers: `alt`, `ctrl`, `shift`. Base key must exist in `VK`.
+    Raises `ValueError` for unknown modifiers or keys.
+    """
     *mods, key = text.lower().split("+")
     if key not in VK or any(m not in MODS for m in mods):
         raise ValueError(f"unknown key or modifier in hotkey: {text!r}")
@@ -50,11 +60,17 @@ def parse_hotkey(text: str) -> Hotkey:
 
 @dataclass(frozen=True, slots=True)
 class MoveKeys:
-    """Keys used by the steering/walker module."""
+    """Movement key bindings used by `Steering`, `MeshSteering`, `walker_to()`, and `walk_to()`.
+
+    Key names are normalized to lowercase and validated against `VK`.
+    """
 
     forward: str = "w"
+    """Key held to move forward (default `"w"`)."""
     turn_left: str = "a"
+    """Key held to turn left (default `"a"`)."""
     turn_right: str = "d"
+    """Key held to turn right (default `"d"`)."""
 
     def __post_init__(self) -> None:
         for field_name in ("forward", "turn_left", "turn_right"):

@@ -66,6 +66,7 @@ class Clearance:
         self.d_wall = self._distance(~self.drop)
 
     def save(self, f: Path) -> None:
+        """Save clearance arrays and metadata to a compressed `.npz` file at `f`."""
         payload: dict[str, Any] = {k: getattr(self, k) for k in self.FIELDS}
         np.savez_compressed(f, version=np.array(CACHE_KEY), shape=np.array(self.shape), **payload)
 
@@ -161,10 +162,12 @@ class Clearance:
         return float(ts[bad[0] - 1]) if bad[0] > 0 else 0.0
 
     def drop_at(self, pts: np.ndarray) -> np.ndarray:
+        """Vectorized distance in yards to nearest drop edge for `(..., 2)` world points (`0.0` out of bounds)."""
         i, j, ok = self._cell(pts)
         return np.where(ok, self.d_drop[i, j], 0.0)
 
     def wall_at(self, pts: np.ndarray) -> np.ndarray:
+        """Vectorized distance in yards to nearest wall edge for `(..., 2)` world points (`0.0` out of bounds)."""
         i, j, ok = self._cell(pts)
         return np.where(ok, self.d_wall[i, j], 0.0)
 

@@ -40,6 +40,7 @@ class Progress:
         self.now_s = 0.0
 
     def update(self, running: bool, here: Point | None, now_s: float) -> None:
+        """Record whether forward movement is active and reset the timer after moving >= 1.0 yd."""
         self.now_s = now_s
         if not running or here is None:
             self.since = None
@@ -47,6 +48,7 @@ class Progress:
             self.since = (now_s, here)
 
     def stuck(self, state: GameState | None = None) -> bool:
+        """Return `True` if forward has been held for at least `STUCK_S` (2.0 s) without moving 1.0 yd."""
         del state
         if self.since is None:
             return False
@@ -70,6 +72,7 @@ class Release:
         return TURN_RATE * total
 
     def learn(self, coast: float, held_s: float) -> None:
+        """Update the smoothed turn-release delay estimate (seconds) from one observed coast."""
         d = coast / TURN_RATE
         if not 0.0 <= d <= DELAY_MAX:
             return
@@ -159,11 +162,13 @@ class Steering(Progress):
             self.nearest, self.stall_s = left, 0.0
 
     def stuck(self, state: GameState | None = None) -> bool:
+        """Return `True` if stuck in place or making < 2.0 yd progress toward the goal for 4.0 s."""
         if super().stuck(state):
             return True
         return self.stall_s >= NO_GAIN_S and self.left is not None and self.left > NO_GAIN_YD + self.arrive_yd
 
     def arrived(self, state: GameState) -> bool:
+        """Return `True` when `state.player.pos` is within `arrive_yd` yards of `self.to`."""
         here = state.player.pos
         return here is not None and math.dist(here, self.to) <= self.arrive_yd
 
@@ -195,6 +200,7 @@ class MeshSteering(Steering):
         return MUST_YD if self.k == self.must else self.arrive_yd
 
     def route_left(self, here: Point) -> float:
+        """Remaining path distance in yards from `here` through the active corner to the goal."""
         return math.dist(here, self.via[self.k]) + sum(
             math.dist(self.via[i], self.via[i + 1]) for i in range(self.k, len(self.via) - 1)
         )
@@ -216,6 +222,7 @@ class MeshSteering(Steering):
         self.to = self.via[self.k]
 
     def keys(self, state: GameState, now_s: float) -> set[str]:
+        """Advance past cleared corners and return the movement keys to hold this tick."""
         here = state.player.pos
         self.here = here
         if here is not None:
@@ -226,6 +233,7 @@ class MeshSteering(Steering):
         super()._gain(self.route_left(self.here) if self.here is not None else left, running, now_s)
 
     def stuck(self, state: GameState | None = None) -> bool:
+        """Return `True` if stuck after exhausting up to `BACKS` (2) `back_on()` recovery detours."""
         if not super().stuck(state):
             return False
         here = state.player.pos if state is not None else self.here
@@ -241,6 +249,7 @@ class MeshSteering(Steering):
         return False
 
     def arrived(self, state: GameState) -> bool:
+        """Return `True` when `state.player.pos` is within `arrive_yd` yards of the final `goal`."""
         here = state.player.pos
         return here is not None and math.dist(here, self.goal) <= self.arrive_yd
 
@@ -278,12 +287,18 @@ class Rounder:
         self.clip: Callable[[Point, Point], Point] | None = None
 
     def unround(self) -> None:
+        """Clear the active sidestep target without resetting the attempt counter."""
         self.step_to = None
         self.label = ""
 
     def stuck(
         self, here: Point | None, going: Point | None, now_s: float, where: str, toward: Point | None = None,
     ) -> bool:
+        """Choose the next blind sidestep waypoint and store it in `self.step_to`.
+
+        Returns `False` when `here`/`going` is `None`, attempts are exhausted (3 max),
+        or a `clip` function rejects the destination.
+        """
         del now_s, toward
         if here is None or going is None or self.tries >= len(BLIND_YD):
             return False
@@ -303,7 +318,9 @@ class Rounder:
         return True
 
     def stepped(self) -> None:
+        """Clear `self.step_to` after finishing a sidestep (keeps attempt count until `arrived()`)."""
         self.step_to = None
 
     def arrived(self) -> None:
+        """Reset the sidestep attempt counter to `0` after reaching a waypoint."""
         self.tries = 0

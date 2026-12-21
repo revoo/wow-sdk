@@ -38,6 +38,7 @@ class KeyActuator:
     """Base actuator tracking currently held keys for deterministic release_all()."""
 
     kind: Literal["fake", "live"]
+    """Actuator backend kind: `"fake"` (in-memory test double) or `"live"` (Win32 SendInput)."""
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -51,18 +52,22 @@ class KeyActuator:
         raise NotImplementedError
 
     def focused(self) -> bool:
+        """Return `True` if the target game window currently holds keyboard focus."""
         raise NotImplementedError
 
     def hands_off(self) -> bool:
+        """Return `True` when no user modifier keys (Ctrl/Alt/Shift/Win) are held down."""
         return True
 
     def hold(self, key: str) -> None:
+        """Press and track `key` as held if not already in `held`."""
         with self.lock:
             if key not in self.held:
                 self._down(key)
                 self.held.add(key)
 
     def let_go(self, key: str) -> None:
+        """Release `key` if held. Adds `key` to `release_uncertain` if release raises."""
         with self.lock:
             if key in self.held:
                 try:
@@ -73,6 +78,7 @@ class KeyActuator:
                 self.held.discard(key)
 
     def tap(self, key: str) -> None:
+        """Press and immediately release `key`. Raises `ValueError` if already held."""
         with self.lock:
             if key in self.held:
                 raise ValueError("key already held")
@@ -87,6 +93,7 @@ class KeyActuator:
             self.let_go("ctrl")
 
     def release_all(self) -> list[str]:
+        """Attempt to release every key in `held`. Returns released keys or raises `ExceptionGroup` on failure."""
         with self.lock:
             released: list[str] = []
             errors: list[Exception] = []
@@ -102,17 +109,26 @@ class KeyActuator:
 
 
 class FakeActuator(KeyActuator):
-    """In-memory actuator recording key transitions for headless testing."""
+    """In-memory actuator recording key transitions for offline testing (never touches the OS).
+
+    Pass to `WowSDK(actuator=FakeActuator(), clock=ManualClock())` to test logic
+    safely without WoW or Windows input. Inspect `pressed`, `released`, `tapped`, `events`, and `held`.
+    """
 
     kind = "fake"
 
     def __init__(self, *, focused: bool = True, hands_off: bool = True) -> None:
+        """Create a fake actuator with controllable `focused` and `hands_off` flags (both default `True`)."""
         super().__init__()
         self.is_focused, self.is_hands_off = focused, hands_off
         self.pressed: list[str] = []
+        """Keys pressed via `_down()`, in order."""
         self.released: list[str] = []
+        """Keys released via `_up()`, in order."""
         self.tapped: list[str] = []
+        """Keys completed via `tap()`, in order."""
         self.events: list[tuple[str, str]] = []
+        """Chronological `("down" | "up", key)` transition tuples."""
 
     def _down(self, key: str) -> None:
         self.pressed.append(key)
@@ -123,14 +139,17 @@ class FakeActuator(KeyActuator):
         self.events.append(("up", key))
 
     def tap(self, key: str) -> None:
+        """Record a down/up transition for `key` and append it to `self.tapped`."""
         with self.lock:
             super().tap(key)
             self.tapped.append(key)
 
     def focused(self) -> bool:
+        """Return the simulated focus flag (`self.is_focused`)."""
         return self.is_focused
 
     def hands_off(self) -> bool:
+        """Return the simulated hands-off flag (`self.is_hands_off`)."""
         return self.is_hands_off
 
 
@@ -200,12 +219,17 @@ class _LiveActuator(KeyActuator):
 
 
 class Hotkeys:
-    """Global Win32 RegisterHotKey listener running on its own daemon thread."""
+    """Global Win32 `RegisterHotKey` listener running on its own daemon thread.
+
+    Used internally by `WowSDK(live=True)` to watch the kill hotkey (`ctrl+0` by default)
+    even if your main loop or network call is blocked.
+    """
 
     def __init__(
         self, bindings: dict[str, Hotkey], handlers: dict[str, Callable[[], object]],
         on_error: Callable[[str], object] = print,
     ) -> None:
+        """Register hotkey `bindings` paired with zero-arg `handlers` (names present in both dicts)."""
         self.bindings = {k: v for k, v in bindings.items() if k in handlers}
         self.handlers, self.on_error = handlers, on_error
         self.thread_id: int | None = None
@@ -217,18 +241,22 @@ class Hotkeys:
         self._thread = threading.Thread(target=self._run, name="hotkeys", daemon=True)
 
     def start(self) -> None:
+        """Start the listener thread and wait up to 2.0 s for hotkey registration."""
         if self._thread.ident is None:
             self._thread.start()
             self._timed_out = not self._ready.wait(2.0)
 
     def healthy(self, name: str) -> bool:
+        """Return `True` if the thread is alive, startup did not time out, and `name` registered."""
         return self.alive and self._ready.is_set() and not self._timed_out and name in self.registered
 
     @property
     def alive(self) -> bool:
+        """`True` while the listener background thread is running."""
         return self._thread.is_alive()
 
     def stop(self) -> None:
+        """Signal the listener thread to unregister hotkeys and exit (waits up to 2.0 s)."""
         self._stop.set()
         if sys.platform == "win32" and self.thread_id is not None:
             ctypes.windll.user32.PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0)

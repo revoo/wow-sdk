@@ -19,6 +19,11 @@ if not ADDON_SOURCE.exists() and (ADDON_SOURCE.parents[1] / "pyproject.toml").is
 
 
 def install_addon(wow_dir: Path) -> int:
+    """Stage and install the bundled `StateBridgeSDK` addon into `<wow_dir>/Interface/AddOns/`.
+
+    Moves any existing installation to a timestamped sibling backup folder first.
+    Returns `0` on success, `1` if `wow_dir` or addon source files are missing.
+    """
     if not wow_dir.is_dir():
         print(f"Game folder not found: {wow_dir}")
         return 1
@@ -47,6 +52,7 @@ def install_addon(wow_dir: Path) -> int:
 
 
 def cmd_inspect(window_title: str | None, hz: float) -> int:
+    """Stream live decoded `GameState` fields and 8 action slots to stdout at `hz` (read-only)."""
     with WowSDK(window_title=window_title) as bot:
         last_counter: int | None = None
         last_t = time.monotonic()
@@ -89,6 +95,7 @@ def cmd_test_walk(
     kill_hotkey: str,
     window_title: str | None,
 ) -> int:
+    """Prompt to arm live input and walk to `(north, west)` yards using `WowSDK.walk_to()`."""
     if window_title is not None:
         print("Custom window titles are available in inspect mode.")
         return 1
@@ -112,6 +119,7 @@ def cmd_test_walk(
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Entry point for `python -m wow_sdk` (`install-addon`, `inspect`, `test-walk`)."""
     ap = argparse.ArgumentParser(prog="wow_sdk", description="wow-sdk CLI utilities")
     sub = ap.add_subparsers(dest="command", required=True)
 
