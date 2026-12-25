@@ -1,5 +1,0 @@
-## Interface: 16001
-## Title: BuddyFollow
-## Notes: Optional duo follow binding for StateBridgeSDK.
-## Dependencies: StateBridgeSDK
-BuddyFollow.lua

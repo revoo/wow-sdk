@@ -243,6 +243,8 @@ def test_cli_install_addon(tmp_path: Path) -> None:
     assert (dest / "StateBridgeSDK.toc").is_file()
     assert (dest / "StateBridgeSDK.lua").is_file()
     assert (dest / "Chat.lua").is_file()
+    assert (dest / "Bindings.lua").is_file()
+    assert "Bindings.lua" in (dest / "StateBridgeSDK.toc").read_text()
     (dest / "local.txt").write_text("original")
     assert install_addon(wow_dir) == 0
     backup, = dest.parent.glob("StateBridgeSDK.backup-*")

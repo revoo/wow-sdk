@@ -53,20 +53,10 @@ Release remains available across faults. Ctrl+0 disarms and attempts to release
 every key, even during blocked application work. Cleanup cannot cancel native
 follow or recover from forced termination.
 
-Optional wire 2 cells 131-132 (zero based) report `state.follow_party1_key` from a companion
-addon's `StateBridgeSDKFollowKey()` function. It returns a verified function key
-number (1-12) only for a two-person party. Missing, stale or malformed reports
-decode as `None`. The SDK alone never binds keys or initiates follow.
-
-To opt in, copy `addon/BuddyFollow` beside StateBridgeSDK and enable both.
-Outside combat in a duo, it binds the first free key from F12 down to F1
-to the fixed macro `/follow party1`. No saved key or macro is changed.
-Leaving the duo releases the override once out of combat. An override may
-remain during lockdown, but the report stops immediately when the duo ends.
-Disable BuddyFollow and reload to remove the override. Interrupt native
-follow with normal movement. Disarming the SDK alone cannot cancel it.
-
-Bindings and key-to-action mappings live with the caller. Wire 2 reports
+StateBridgeSDK reserves F10 for `/follow party1` via a temporary secure button
+binding in Bindings.lua. This applies even when Python is offline. The addon
+does not change saved bindings or report the key through pixels. A guarded
+`tap("f10")` reports input delivery only. Move manually to cancel native follow. Wire 2 reports
 `action_page`, `bonus_offset_known` and `action_bar_valid`. A slot's `ready`
 covers cooldown and resource usability. Treat unavailable mapping separately
 from an empty slot. Position is (north, west); facing is radians CCW from north.

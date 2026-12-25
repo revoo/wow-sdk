@@ -27,7 +27,7 @@ def install_addon(wow_dir: Path) -> int:
     if not wow_dir.is_dir():
         print(f"Game folder not found: {wow_dir}")
         return 1
-    files = ("StateBridgeSDK.toc", "StateBridgeSDK.lua", "Chat.lua")
+    files = ("StateBridgeSDK.toc", "StateBridgeSDK.lua", "Chat.lua", "Bindings.lua")
     if not all((ADDON_SOURCE / name).is_file() for name in files):
         print(f"Incomplete addon source: {ADDON_SOURCE}")
         return 1

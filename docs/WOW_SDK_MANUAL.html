@@ -748,7 +748,7 @@ print(db.npc(197))</pre>
             <div class="lg:col-span-6 space-y-3 min-w-0">
               <div id="lab5-status-card" class="rounded-lg border p-4 space-y-2 min-w-0 break-words"></div>
               <div class="flex flex-wrap gap-2">
-                <p><code>state.follow_party1_key</code> is the optional companion addon's verified duo binding (f1 through f12). A missing or invalid report yields None. Zero-based cells 131 and 132 carry the key tag and a check against the frame counter and session. The binding does not establish movement. Disarming cannot cancel native follow.</p>
+                <p>StateBridgeSDK reserves F10 for <code>/follow party1</code>. The temporary binding applies even without Python. A tap receipt confirms input delivery only. Move manually to break follow.</p>
                 <button id="lab5-tap-btn" class="btn-tactile px-3 py-2 rounded-md font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Test bot.tap("1")</button>
                 <button id="lab5-hold-btn" class="btn-tactile px-3 py-2 rounded-md font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] cursor-pointer">Test bot.set_held_keys({"w"})</button>
               </div>

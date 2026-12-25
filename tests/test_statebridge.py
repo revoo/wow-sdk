@@ -1033,67 +1033,27 @@ def test_bad_quest_extension_never_invalidates_core(lua):
     assert decode(words[:103], {}).quests is None
 
 
-def test_follow_companion(lua):
-    from wow_sdk.capture import Frame
-    from wow_sdk.statebridge import read_words
 
+def test_fixed_follow_binding(lua):
     lua.execute("""
         local create = CreateFrame
         function CreateFrame(kind, name, parent, template)
-          local f = create(kind)
-          if kind == "Button" then
-            assert(template == "SecureActionButtonTemplate")
-            function f:SetAttribute(k,v) self[k] = v end
-            function f:GetAttribute(k) return self[k] end
-            function f:RegisterForClicks(a,b) assert(a=="AnyDown" and b=="AnyUp") end
-            secure = f
-          end
-          return f
+          assert(kind=="Button" and name=="StateBridgeSDKFollow" and template=="SecureActionButtonTemplate")
+          local button = create(kind)
+          function button:RegisterForClicks(a,b) assert(a=="AnyDown" and b=="AnyUp") end
+          function button:SetAttribute(k,v) self[k] = v end
+          function button:UnregisterEvent() end
+          return button
         end
-        peers, combat, blocked, override = 1, true, false, {}
-        function IsInRaid() return false end
-        function GetNumSubgroupMembers() return peers end
-        local exists = UnitExists
-        function UnitExists(u) return u=="party1" or exists(u) end
-        function InCombatLockdown() return combat end
-        function GetBindingAction(k, active)
-          if blocked or k=="F12" then return "TAKEN" end
-          if active and k=="F11" then return "CLICK Other:LeftButton" end
-          return active and override[k] or ""
+        locked = true
+        function InCombatLockdown() return locked end
+        function SetOverrideBindingClick(button, priority, key, name, click)
+          assert(not locked and priority and key=="F10" and name=="StateBridgeSDKFollow" and click=="LeftButton")
+          assert(button.type=="macro" and button.macrotext=="/follow party1")
+          bound = key
         end
-        function SetOverrideBindingClick(owner, priority, key, name, click)
-          assert(not combat and not priority and key=="F10")
-          override[key] = "CLICK "..name..":"..click
-        end
-        function ClearOverrideBindings() assert(not combat); override = {} end
     """)
-    lua.execute((ADDON_LUA.parents[1] / "BuddyFollow/BuddyFollow.lua").read_text())
-    worker = StateBridgeWorker(Latest(), Latest(), ManualClock())
-
-    def report(code):
-        lua.execute(code + "; frame()")
-        image, origin = _lua_image(lua)
-        words = read_words(image, origin)
-        assert worker.decode_frame(Frame(1, 100, 0, image)).follow_party1_key == decode(words, {}).follow_party1_key
-        return words
-
-    assert report('emit_event("PLAYER_ENTERING_WORLD")')[131:] == [0, 0]
-    words = report('combat=false; emit_event("PLAYER_REGEN_ENABLED")')
-    assert lua.globals().secure.macrotext == "/follow party1"
-    assert decode(words, {}).follow_party1_key == "f10"
-    assert decode(words[:131], {}).follow_party1_key is None
-    words[132] ^= 1
-    assert decode(words, {}).follow_party1_key is None
-    assert report('override.F10="OTHER"')[131:] == [0, 0]
-    assert report('blocked=true; emit_event("GROUP_ROSTER_UPDATE")')[131:] == [0, 0]
-    assert report('blocked=false; emit_event("GROUP_ROSTER_UPDATE")')[131] == 0xFA110A
-    assert report("peers=2; combat=true")[131:] == [0, 0]
-    assert report('combat=false; emit_event("PLAYER_REGEN_ENABLED"); assert(not override.F10)')[131:] == [0, 0]
-
-
-def test_follow_binding_roundtrip():
-    for index in range(1, 13):
-        state = replace(_sample_state(), follow_party1_key=f"f{index}")
-        img = _frame()
-        origin = render(img, state)
-        assert read(img, origin).follow_party1_key == state.follow_party1_key
+    lua.execute(ADDON_LUA.with_name("Bindings.lua").read_text())
+    lua.execute('emit_event("PLAYER_LOGIN"); assert(not bound)')
+    lua.execute('locked=false; emit_event("PLAYER_REGEN_ENABLED"); assert(bound=="F10")')
+    assert N_CELLS == 131
