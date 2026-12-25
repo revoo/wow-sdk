@@ -103,13 +103,13 @@ with WowSDK(live=True) as bot:
 `send_party(text)` makes one attempt. Use a single printable line of up to
 180 UTF-8 bytes without a leading slash. The SDK opens chat, waits for the
 edit box, pastes `/p ` plus your text, and submits once. It checks focus,
-session, clipboard changes and advancing observations. The edit signal cannot
+session, pre-paste text and advancing observations. The edit signal cannot
 verify the actual text, recipient or party membership. True reports submit key
 delivery only. Check WoW before retrying. If interrupted, inspect any open
 draft and clear it manually. Ctrl+0 remains available.
 
 Live party sends overwrite the Windows clipboard, including images and rich text.
-The /p line remains there even if submission fails. Avoid copying during the call. Clipboard history or sync
+The /p line remains there even if submission fails. The SDK compares the exact /p text once immediately before Ctrl+V. Clipboard history or sync
 may retain the message. Diagnostics omit the text.
 
 ## Quest observations and QuestieDB

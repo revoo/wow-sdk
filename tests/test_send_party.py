@@ -99,14 +99,13 @@ def test_overwrite_clipboard_once(monkeypatch, abort):
     monkeypatch.setattr(clip.c, "windll", SimpleNamespace(user32=User()), raising=False)
     writes = []
     monkeypatch.setattr(clip, "_write", writes.append)
-    monkeypatch.setattr(clip, "_sequence", lambda: 17)
     # The fake has no format enumeration or read API. Prior contents are irrelevant.
     if abort:
         with pytest.raises(RuntimeError), clip.party_clipboard("/p hello"):
             raise RuntimeError
     else:
-        with clip.party_clipboard("/p hello") as token:
-            assert token == 17
+        with clip.party_clipboard("/p hello") as line:
+            assert line == "/p hello"
     assert writes == ["/p hello"]
 
 
@@ -124,31 +123,51 @@ def test_paste_requires_new_observation(monkeypatch):
     assert bot.status().last_refusal == "chat_submit_timeout"
 
 
-def test_clipboard_payload_and_change(monkeypatch):
-    from contextlib import contextmanager
+@pytest.mark.parametrize("suffix", ["", "!", " extra"])
+def test_exact_clipboard_line(monkeypatch, suffix):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    user, kernel = Mock(), Mock()
+    monkeypatch.setattr(clip.c, "windll", SimpleNamespace(user32=user, kernel32=kernel), raising=False)
+    line = "/p hello :3"
+    data = clip.c.create_string_buffer((line + suffix).encode("utf-16-le") + bytes(8))
+    user.GetClipboardData.return_value = 1
+    kernel.GlobalSize.return_value = clip.c.sizeof(data)
+    kernel.GlobalLock.return_value = clip.c.addressof(data)
+    assert clip.clipboard_matches(line) is (suffix == "")
+    user.GetClipboardData.assert_called_once_with(clip.TEXT)
+    kernel.GlobalUnlock.assert_called_once()
+    user.CloseClipboard.assert_called_once()
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_single_text_check_before_paste(monkeypatch, matches):
+    from contextlib import nullcontext
 
     bot, keys = setup_bot()
     tap = keys.tap
-    writes = []
+    checks = []
 
-    @contextmanager
-    def temporary(text):
-        writes.append(text)
-        yield 1
+    def check(line):
+        checks.append((line, list(keys.pressed)))
+        return matches
 
-    # Route through the clipboard branch with a stub. Keep the fake input gates.
-    monkeypatch.setattr(bot, "_party_clipboard", temporary)
-    monkeypatch.setattr("wow_sdk.bot._sequence", lambda: 1 if not keys.pressed else 2)
+    monkeypatch.setattr(bot, "_party_clipboard", nullcontext)
+    monkeypatch.setattr("wow_sdk.bot.clipboard_matches", check)
 
     def record(key):
         tap(key)
-        bot.state_slot.put(replace(_state(0), chat_edit_open=True))
+        bot.state_slot.put(replace(_state(0), chat_edit_open=len(keys.pressed) < 4, counter=len(keys.pressed)))
 
     monkeypatch.setattr(keys, "tap", record)
-    assert not bot.send_party("test")
-    assert writes == ["/p test"]
-    assert keys.pressed == ["enter"]
-    assert bot.status().last_refusal == "clipboard_changed"
+    assert bot.send_party("test") is matches
+    assert checks == [("/p test", ["enter"])]
+    if matches:
+        assert keys.pressed == ["enter", "ctrl", "v", "enter"]
+    else:
+        assert keys.pressed == ["enter"]
+        assert bot.status().last_refusal == "clipboard_changed"
 
 
 @pytest.mark.parametrize("sent", [0, 1, 2, 3, 4])

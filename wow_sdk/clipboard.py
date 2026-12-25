@@ -47,12 +47,32 @@ def _write(text: str) -> None:
             k.GlobalFree(w.HANDLE(handle))
 
 
-def _sequence() -> int:
-    return int(c.windll.user32.GetClipboardSequenceNumber())
+def clipboard_matches(text: str) -> bool:
+    """Check just the expected UTF-16 line and terminator, without waiting under the input lock."""
+    u, k = c.windll.user32, c.windll.kernel32
+    expected = text.encode("utf-16-le") + b"\0\0"
+    u.GetClipboardData.restype = w.HANDLE
+    k.GlobalSize.restype = c.c_size_t
+    k.GlobalLock.restype = c.c_void_p
+    if not u.OpenClipboard(None):
+        raise OSError("clipboard_busy")
+    try:
+        handle = w.HANDLE(u.GetClipboardData(TEXT))
+        if not handle or k.GlobalSize(handle) < len(expected):
+            return False
+        ptr = k.GlobalLock(handle)
+        if not ptr:
+            raise OSError("clipboard_unreadable")
+        try:
+            return c.string_at(ptr, len(expected)) == expected
+        finally:
+            k.GlobalUnlock(handle)
+    finally:
+        u.CloseClipboard()
 
 
 @contextmanager
-def party_clipboard(text: str) -> Iterator[int]:
+def party_clipboard(text: str) -> Iterator[str]:
     u = c.windll.user32
     u.CreateWindowExW.restype = w.HWND
     hwnd = u.CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, w.HWND(-3), None, None, None)
@@ -61,7 +81,6 @@ def party_clipboard(text: str) -> Iterator[int]:
     try:
         with _open(hwnd):
             _write(text)
-            token = _sequence()
-        yield token
+        yield text
     finally:
         u.DestroyWindow(w.HWND(hwnd))

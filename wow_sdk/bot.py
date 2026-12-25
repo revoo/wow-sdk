@@ -26,7 +26,7 @@ import numpy as np
 from .actuator import TAP_HOLD_S, FakeActuator, Hotkeys, KeyActuator, _LiveActuator
 from .capture import Frame, WindowCaptureSource, find_forever_window, find_window_by_title, is_foreground
 from .chatlink import PartyMessage
-from .clipboard import _sequence, party_clipboard
+from .clipboard import clipboard_matches, party_clipboard
 from .clock import Clock, ManualClock, SystemClock
 from .interlocks import Interlocks
 from .keys import VK, MoveKeys, parse_hotkey
@@ -1061,7 +1061,7 @@ class WowSDK:
                 sent = self._record("tap", {k}, "release_uncertain" if k in actuator.release_uncertain else None)
         return sent
 
-    def _party_clipboard(self, text: str) -> AbstractContextManager[int | None]:
+    def _party_clipboard(self, text: str) -> AbstractContextManager[str | None]:
         return nullcontext(None) if self._fake is not None else party_clipboard(text)
 
     def send_party(self, text: str) -> bool:
@@ -1079,7 +1079,7 @@ class WowSDK:
           20/second rate budget.
         - Keep your hands off the keyboard until `send_party()` returns.
         - Live paste overwrites any clipboard contents, even if sending later fails.
-          Copying during the call can abort delivery. Offline sessions with a
+          The exact /p line is checked once just before Ctrl+V. Offline sessions with a
           FakeActuator leave the real clipboard untouched.
 
         Args:
@@ -1109,7 +1109,7 @@ class WowSDK:
             - `True` only proves the submit key was sent — **not** that WoW
               transmitted the message or that your party saw it.
             - No automatic retries. If interrupted mid-sequence (for example by
-              focus loss, `ctrl+0`, or clipboard change), the SDK disarms and
+              focus loss, `ctrl+0`, or pre-paste text mismatch), the SDK disarms and
               an unsent draft may remain open in WoW's chat box.
             - If submit succeeded but chat didn't close in time afterwards,
               `send_party()` still returns `True` while disarming and recording
@@ -1130,12 +1130,12 @@ class WowSDK:
         submitted = False
         reason = None
         try:
-            with self._party_clipboard("/p " + text) as token:
-                self._chat_step(generation, "open", token)
-                counter = self._chat_step(generation, "paste", token)
-                self._chat_step(generation, "submit", token, counter)
+            with self._party_clipboard("/p " + text) as line:
+                self._chat_step(generation, "open")
+                counter = self._chat_step(generation, "paste", expected=line)
+                self._chat_step(generation, "submit", previous=counter)
                 submitted = True
-                self._chat_step(generation, "closed", None)
+                self._chat_step(generation, "closed")
         except OSError as exc:
             reason = str(exc) if str(exc).startswith("clipboard_") else "clipboard_error"
         except _ChatAbort as exc:
@@ -1150,7 +1150,9 @@ class WowSDK:
                 self._record("send_party", set(), None if submitted else reason or "chat_interrupted")
         return submitted
 
-    def _chat_step(self, generation: int, step: str, token: int | None, previous: int | None = None) -> int:
+    def _chat_step(
+        self, generation: int, step: str, *, expected: str | None = None, previous: int | None = None
+    ) -> int:
         # Never block capture or the kill switch while waiting for an edit-box transition.
         deadline = time.monotonic() + 1.5
         earliest = time.monotonic() + (0.15 if step == "submit" else 0)
@@ -1161,8 +1163,6 @@ class WowSDK:
                 state = self.state()
                 if state is None or state.chat_edit_open is None:
                     raise _ChatAbort("chat_unknown")
-                if token is not None and _sequence() != token:
-                    raise _ChatAbort("clipboard_changed")
                 if step == "open" and state.chat_edit_open:
                     raise _ChatAbort("chat_open")
                 if step == "submit" and not state.chat_edit_open:
@@ -1174,6 +1174,8 @@ class WowSDK:
                 if step == "open" or (step in ("paste", "submit") and state.chat_edit_open
                                       and state.counter != previous and time.monotonic() >= earliest):
                     assert self._actuator is not None
+                    if step == "paste" and expected is not None and not clipboard_matches(expected):
+                        raise _ChatAbort("clipboard_changed")
                     try:
                         if step == "paste":
                             self._actuator._paste()
