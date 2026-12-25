@@ -491,15 +491,14 @@ local function paintLeader()
 end
 
 local function editBits()
-  local active = get(ChatEdit_GetActiveWindow)
-  if active then return 3 end
+  -- Forever can leave an idle edit box shown and registered as active.
   local count = get(function() return NUM_CHAT_WINDOWS end)
   local known = type(count) == "number" and count >= 1 and count <= 100 and count == math.floor(count)
   for i = 1, known and count or 10 do
     local box = _G["ChatFrame" .. i .. "EditBox"]
-    local visible = box and get(box.IsShown, box)
-    if visible == true then return 3 end
-    if visible ~= false then known = false end
+    local focused = box and get(box.HasFocus, box)
+    if focused == true then return 3 end
+    if focused ~= false then known = false end
   end
   return known and 2 or 0
 end

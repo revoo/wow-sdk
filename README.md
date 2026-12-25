@@ -1,5 +1,7 @@
 # wow-sdk 0.2 · StateBridgeSDK wire 2
 
+`chat_edit_open` reports chat keyboard focus. A visible idle box is closed. Incomplete readings remain unknown unless a focused box is found.
+
 A synchronous hardware abstraction layer for WoW: Forever (Interface 16001).
 Windows capture and decoding work while disarmed. The matching StateBridgeSDK
 addon paints 131 cells in a 664 × 86 px strip, five health and power bars, and

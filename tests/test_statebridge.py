@@ -867,13 +867,33 @@ def test_wire2_loss_wrap_and_reacquisition() -> None:
     assert not worker.advanced
 
 
+def test_idle_chat_can_remain_shown_and_active(lua) -> None:
+    lua.execute("""
+        NUM_CHAT_WINDOWS = 1
+        ChatFrame1EditBox = {
+            IsShown = function() return true end,
+            HasFocus = function() return false end,
+        }
+        ChatEdit_GetActiveWindow = function() return ChatFrame1EditBox end
+    """)
+    for setup, expected in [
+        ("", False),
+        ("ChatFrame1EditBox.HasFocus = function() return true end", True),
+        ("ChatFrame1EditBox.HasFocus = nil", None),
+    ]:
+        lua.execute(setup + "; T = T + 0.13; frame()")
+        image, origin = _lua_image(lua)
+        state = read(image, origin)
+        assert state is not None and state.chat_edit_open is expected
+
+
 def test_wire2_real_lua_optional_fields_and_chat(lua) -> None:
     from wow_sdk.capture import Frame
 
     lua.execute("""
         NUM_CHAT_WINDOWS = 2
-        ChatFrame1EditBox = { IsShown = function() return false end }
-        ChatFrame2EditBox = { IsShown = function() return true end }
+        ChatFrame1EditBox = { HasFocus = function() return false end }
+        ChatFrame2EditBox = { HasFocus = function() return true end }
         local guid, hp, max, exists = UnitGUID, UnitHealth, UnitHealthMax, UnitExists
         local partner = "Player-Partner"
         function UnitGUID(u)
@@ -925,7 +945,7 @@ def test_wire2_real_lua_optional_fields_and_chat(lua) -> None:
 
     lua.execute("""
         replacePartner()
-        ChatFrame2EditBox.IsShown = function() error("bad edit frame") end
+        ChatFrame2EditBox.HasFocus = function() error("bad edit frame") end
         C_ActionBar.GetActionBarPage = function() return nil end
         GetActionBarPage = nil
         NS.paintChat = function(write) write(89, 4); error("partial chat paint") end
