@@ -1054,26 +1054,35 @@ def test_bad_quest_extension_never_invalidates_core(lua):
 
 
 
-def test_fixed_follow_binding(lua):
+def test_fixed_party_bindings(lua):
     lua.execute("""
         local create = CreateFrame
         function CreateFrame(kind, name, parent, template)
-          assert(kind=="Button" and name=="StateBridgeSDKFollow" and template=="SecureActionButtonTemplate")
           local button = create(kind)
+          function button:UnregisterEvent() end
+          if kind == "Frame" then return button end
+          assert(kind=="Button" and template=="SecureActionButtonTemplate")
+          button.name = name
           function button:RegisterForClicks(a,b) assert(a=="AnyDown" and b=="AnyUp") end
           function button:SetAttribute(k,v) self[k] = v end
-          function button:UnregisterEvent() end
           return button
         end
         locked = true
         function InCombatLockdown() return locked end
         function SetOverrideBindingClick(button, priority, key, name, click)
-          assert(not locked and priority and key=="F10" and name=="StateBridgeSDKFollow" and click=="LeftButton")
-          assert(button.type=="macro" and button.macrotext=="/follow party1")
-          bound = key
+          assert(not locked and priority and name==button.name and click=="LeftButton")
+          assert(button.type=="macro")
+          bound = bound or {}
+          assert(not bound[key])
+          bound[key] = button.macrotext
         end
     """)
     lua.execute(ADDON_LUA.with_name("Bindings.lua").read_text())
     lua.execute('emit_event("PLAYER_LOGIN"); assert(not bound)')
-    lua.execute('locked=false; emit_event("PLAYER_REGEN_ENABLED"); assert(bound=="F10")')
+    lua.execute('locked=false; emit_event("PLAYER_REGEN_ENABLED")')
+    assert dict(lua.globals().bound) == {
+        "F10": "/follow party1",
+        "F9": "/cast [@party1,help,nodead] Rejuvenation",
+        "F8": "/cast [@party1,help,nodead] Healing Touch",
+    }
     assert N_CELLS == 131

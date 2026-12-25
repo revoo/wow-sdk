@@ -55,8 +55,7 @@ Release remains available across faults. Ctrl+0 disarms and attempts to release
 every key, even during blocked application work. Cleanup cannot cancel native
 follow or recover from forced termination.
 
-StateBridgeSDK reserves F10 for `/follow party1` via a temporary secure button
-binding in Bindings.lua. This applies even when Python is offline. The addon
+StateBridgeSDK reserves F10 for `/follow party1` and binds F9 to Rejuvenation and F8 to Healing Touch on a living friendly party1 via temporary secure buttons in Bindings.lua. This applies even when Python is offline. The addon
 does not change saved bindings or report the key through pixels. A guarded
 `tap("f10")` reports input delivery only. Move manually to cancel native follow. Wire 2 reports
 `action_page`, `bonus_offset_known` and `action_bar_valid`. A slot's `ready`
