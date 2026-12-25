@@ -125,6 +125,17 @@ Live party sends overwrite the Windows clipboard, including images and rich text
 The /p line remains there even if submission fails. The SDK compares the exact /p text once immediately before Ctrl+V. Clipboard history or sync
 may retain the message. Diagnostics omit the text.
 
+### Spells by name, Hearthstone and emotes
+
+`cast_by_name("Shadowmeld")`, `use_hearthstone()` and `emote("dance")` type `/cast`, `/use Hearthstone` and
+`/dance` through the same guarded steps as `send_party()`. They are for spells without a key and for
+fun, not for fights. There is no way to pass a raw command. Spell names must be plain names, and
+emotes come from the fixed `EMOTES` list, because other slash words can log out or leave a guild.
+
+`cast_by_name(name, unit)` can aim at `player`, `party1` or `party1target` without changing your target.
+If no spell has that name, WoW uses an item with that name instead. True means the line was
+submitted. Watch `state.companion.last_ok` for a result. A Hearthstone's loading screen disarms input.
+
 ## Two-player party observations
 
 `state.companion` is an optional block in cells 131–276 with its own magic, counter and checksum. It is `None` with an

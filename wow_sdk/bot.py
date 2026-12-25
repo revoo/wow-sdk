@@ -11,6 +11,7 @@ Live input requires three deliberate steps:
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import time
@@ -35,6 +36,16 @@ from .slot import Latest
 from .statebridge import StateBridgeWorker
 from .types import GameState, Point
 from .walker import MeshSteering, Release, Rounder, Steering, steer_to
+
+CastUnit = Literal["player", "party1", "party1target"]
+# Letters first, so no slot numbers. No brackets, semicolons or slashes, so nothing but a name gets through.
+SPELL_NAME = re.compile(r"[A-Za-z][A-Za-z':-]*(?: [A-Za-z':-]+)*(?: ?\([A-Za-z0-9 ]{1,20}\))?")
+EMOTES = frozenset(
+    "applaud beckon blush bored bow bye charge cheer chicken clap congratulate cower cry cuddle curtsey dance drool "
+    "flex flirt gasp giggle grin happy hello hug hungry joke kiss kneel laugh lost love moo no nod panic pat point "
+    "poke purr rofl roar sad salute scared shrug shy sigh silly sit sleep smile snicker sniff soothe stand stare "
+    "surprised taunt tease thank thirsty tickle tired train victory violin wave welcome whistle wink yawn".split())
+"""Emotes `bot.emote()` accepts. None of them doubles as a chat command."""
 
 WalkResult = Literal["arrived", "stuck", "interrupted", "timeout", "disarmed", "no_position"]
 
@@ -150,7 +161,8 @@ class InputResult:
     frame_id: int | None
     """Latest capture `frame_id` when this attempt was recorded, or `None` if no fresh state existed."""
     operation: str
-    """Which input method ran: `"tap"`, `"hold"` (from `set_held_keys`), or `"send_party"`."""
+    """Which input method ran: `"tap"`, `"hold"` (from `set_held_keys`), `"send_party"`, `"cast_by_name"`,
+    `"use_hearthstone"` or `"emote"`."""
     keys: tuple[str, ...]
     """Sorted tuple of key names involved (empty tuple `()` for `"send_party"`)."""
     sent: bool
@@ -1118,21 +1130,90 @@ class WowSDK:
         if (not isinstance(text, str) or not text.strip() or text.lstrip().startswith("/")
                 or not text.isprintable() or len(text.encode("utf-8")) > 180):
             raise ValueError("expected one printable party message, no leading slash, up to 180 UTF-8 bytes")
+        return self._type_line("/p " + text, "send_party")
+
+    def cast_by_name(self, spell: str, unit: CastUnit | None = None) -> bool:
+        """Type and submit `/cast <spell>`, for spells without a key binding.
+
+        Works like typing it yourself, with the same steps and safety
+        requirements as `send_party()`. It takes a few tenths of a second, so
+        bind keys for anything you need in a fight.
+
+        Args:
+            spell: The spell's English name, such as `"Shadowmeld"` or
+                `"Healing Touch (Rank 1)"`. Only letters, spaces, `'`, `-` and
+                `:` plus one group in parentheses, up to 60 characters. Macro
+                conditions, numbers and other commands are not possible.
+            unit: Cast on `"player"`, `"party1"` or `"party1target"` without
+                changing your target. `None` uses WoW's normal targeting.
+
+        Returns:
+            `True` when the submit key was sent. This does **not** prove that
+            you know the spell or that it was cast. Watch
+            `state.companion.last_ok` or `state.events` afterwards.
+
+        Raises:
+            ValueError: If `spell` is not a plain name or `unit` is unknown.
+
+        Note:
+            WoW falls back to an **item** with that exact name in your bags when
+            no such spell exists.
+
+        Example:
+            ```python
+            if bot.cast_by_name("Shadowmeld"):
+                print("Asked WoW to cast it")
+            ```
+        """
+        if not isinstance(spell, str) or len(spell) > 60 or not SPELL_NAME.fullmatch(spell):
+            raise ValueError("expected a plain spell name")
+        if unit not in (None, "player", "party1", "party1target"):
+            raise ValueError("expected player, party1, party1target or None")
+        return self._type_line(f"/cast [@{unit}] {spell}" if unit else f"/cast {spell}", "cast_by_name")
+
+    def use_hearthstone(self) -> bool:
+        """Type and submit `/use Hearthstone`.
+
+        Same steps and safety requirements as `send_party()`. The cast takes
+        about ten seconds and moving cancels it. The loading screen afterwards
+        makes the picture stale, which disarms input as usual.
+
+        Returns:
+            `True` when the submit key was sent, not that you will arrive.
+        """
+        return self._type_line("/use Hearthstone", "use_hearthstone")
+
+    def emote(self, name: str) -> bool:
+        """Type and submit one of `EMOTES`, such as `/dance`.
+
+        Same steps and safety requirements as `send_party()`. Players nearby
+        see it. Emotes aim at your current target, if you have one.
+
+        Raises:
+            ValueError: If `name` is not in `EMOTES`. Other slash words could
+                be real commands.
+        """
+        if name not in EMOTES:
+            raise ValueError("unknown emote")
+        return self._type_line("/" + name, "emote")
+
+    def _type_line(self, line: str, operation: str) -> bool:
+        """Open chat, paste one finished line and submit it once. Callers build the line and own its safety."""
         with self._dispatch:
             generation = self._interlocks.generation
             if self._sending:
-                return self._record("send_party", set(), "chat_busy")
+                return self._record(operation, set(), "chat_busy")
             if self._actuator and self._actuator.held:
-                return self._record("send_party", set(), "key_held")
+                return self._record(operation, set(), "key_held")
             if reason := self._down_blocker(generation, 4):
-                return self._record("send_party", set(), reason)
+                return self._record(operation, set(), reason)
             self._sending = True
         submitted = False
         reason = None
         try:
-            with self._party_clipboard("/p " + text) as line:
+            with self._party_clipboard(line) as expected:
                 self._chat_step(generation, "open")
-                counter = self._chat_step(generation, "paste", expected=line)
+                counter = self._chat_step(generation, "paste", expected=expected)
                 self._chat_step(generation, "submit", previous=counter)
                 submitted = True
                 self._chat_step(generation, "closed")
@@ -1147,7 +1228,7 @@ class WowSDK:
                     self.disarm(reason or "chat_interrupted")
                     if submitted:
                         self._last_error = "submitted_" + str(reason)
-                self._record("send_party", set(), None if submitted else reason or "chat_interrupted")
+                self._record(operation, set(), None if submitted else reason or "chat_interrupted")
         return submitted
 
     def _chat_step(

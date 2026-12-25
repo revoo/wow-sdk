@@ -19,7 +19,7 @@ Example:
 from __future__ import annotations
 
 from .actuator import FakeActuator, Hotkeys, KeyActuator
-from .bot import InputResult, SDKStatus, WalkResult, WowSDK
+from .bot import EMOTES, CastUnit, InputResult, SDKStatus, WalkResult, WowSDK
 from .capture import Frame, FrameSourceBase, GameWindow, WindowCaptureSource, find_forever_window, find_window_by_title
 from .chatlink import PartyMessage
 from .clearance import Clearance
@@ -50,10 +50,12 @@ from .types import (
 from .walker import MeshSteering, Progress, Release, Rounder, Steering, off_course, plate_bearing, steer_to
 
 __all__ = [
+    "EMOTES",
     "VK",
     "ActionSlot",
     "Auras",
     "CastEvent",
+    "CastUnit",
     "CdState",
     "Clearance",
     "Clock",
