@@ -36,7 +36,7 @@ CELL, MARGIN, BAR_W, BAR_H, BAR_GAP = 8, 4, 500, 10, 4
 BAR_PITCH = BAR_H + BAR_GAP
 MARK, MARK_STRIDE, MARK_TOL = 8, 3, 3
 MAX_PLATES, PLATE_CELLS, NAME_CELLS = 10, 3, 11
-BASE_CELLS, N_CELLS, EXT_Y = 83, 131, 78
+BASE_CELLS, N_CELLS, EXT_Y = 83, 133, 78
 STRIP_W, STRIP_H = BASE_CELLS * CELL, EXT_Y + CELL
 SEARCH_W, SEARCH_H = max(STRIP_W, BAR_W) + 160, STRIP_H + 160
 
@@ -273,11 +273,20 @@ def place(img_bgr: np.ndarray, state: GameState) -> GameState:
     return replace(state, plates=tuple(placed), target=target)
 
 
+def _follow_key(words: list[int]) -> str | None:
+    if len(words) != N_CELLS:
+        return None
+    key = words[131] - 0xFA1100
+    if 1 <= key <= 12 and words[132] == (words[COUNTER] + words[SESSION] + 257 * key) & FULL24:
+        return f"f{key}"
+    return None
+
+
 def decode(
     words: list[int], bars: dict[str, float | None], *, t_mono_ns: int = 0, frame_id: int = 0
 ) -> GameState | None:
     """Decode the committed wire envelope and optional observations."""
-    if (len(words) not in (103, N_CELLS) or words[PROTOCOL] != PROTOCOL_MAGIC
+    if (len(words) not in (103, 131, N_CELLS) or words[PROTOCOL] != PROTOCOL_MAGIC
             or not 0 < words[SESSION] <= FULL24 or words[COMMIT] != words[COUNTER] or t_mono_ns < 0):
         return None
     ext = words[META]
@@ -389,7 +398,8 @@ def decode(
         bonus_offset_known=bonus_known, action_bar_valid=bar_valid,
         leader_sample_valid=leader_valid, leader_source=source, roster_generation=generation,
         leader=leader, chat_transport_valid=chat_valid,
-        quests=QuestReader().feed(tuple(words[103:]), words[COUNTER]) if len(words) > 103 else None,
+        follow_party1_key=_follow_key(words),
+        quests=QuestReader().feed(tuple(words[103:131]), words[COUNTER]) if len(words) > 103 else None,
     )
 
 
@@ -460,6 +470,12 @@ def encode(state: GameState) -> list[int]:
         w[i] = c[0] | (c[1] << 8) | (c[2] << 16)
     w[PROTOCOL], w[COUNTER] = PROTOCOL_MAGIC, state.counter & FULL24
     w[SESSION], w[COMMIT] = state.session, w[COUNTER]
+    if state.follow_party1_key is not None:
+        key = int(state.follow_party1_key[1:])
+        if not 1 <= key <= 12 or state.follow_party1_key != f"f{key}":
+            raise ValueError("expected f1 through f12")
+        w[131] = 0xFA1100 + key
+        w[132] = (w[COUNTER] + w[SESSION] + 257 * key) & FULL24
     w[META] = (META_TAG | _pair_bits(state.chat_edit_open, 1, 0) | ((state.action_page or 0) << 2)
                | (int(state.bonus_offset_known) << 10) | (int(state.action_bar_valid) << 11)
                | (int(state.leader_sample_valid) << 12) | (int(state.chat_transport_valid) << 13))
@@ -628,7 +644,8 @@ class StateBridgeWorker:
             self._origin = None
             return None
         # Assemble optional pages only after the worker validates session and frame order.
-        self._quest_words = tuple(words[103:])
+        s = replace(s, follow_party1_key=_follow_key(words))
+        self._quest_words = tuple(words[103:131])
         self._chat_words = tuple(words[CHAT_START:COMMIT])
         if self._name_session != s.session or (self._counter is not None and self._backward(s.counter)):
             self._names.clear()

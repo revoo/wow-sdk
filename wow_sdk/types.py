@@ -704,6 +704,11 @@ class GameState:
 
     quests: Quests | None = None
     """Optional Q1 observations. Check quests.log and quests.completed separately for None."""
+    follow_party1_key: str | None = None
+    """Effective duo /follow party1 binding (f1..f12), or None when unavailable.
+
+    Reported by the optional companion addon. This is a snapshot, never evidence of movement.
+    """
 
     def age_ms(self, now_ns: int) -> float:
         """Calculate how old this snapshot is, in milliseconds.
