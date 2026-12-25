@@ -116,6 +116,19 @@ def test_world_partner_spells_and_supplies(lua):  # noqa: F811
     assert state.plates[0].targets_partner is True and state.plates[1].targets_partner is False
 
 
+def test_spells_for_later_levels_are_not_known(lua):  # noqa: F811
+    lua.execute(WORLD + """
+        KNOWN.Rebirth = 20484
+        C_SpellBook = { IsSpellKnown = function(id) return id ~= 20484 and id ~= 5176 end }
+        local usable = C_Spell.IsSpellUsable
+        C_Spell.IsSpellUsable = function(n) if n == "Rebirth" then return false, false end return usable(n) end
+        frame()
+    """)
+    c = _sample(lua).companion
+    # Wrath is usable, so one contrary answer about its rank does not hide it.
+    assert c.spell("Rebirth").known is False and c.spell("Wrath").known is True
+
+
 def test_unknowns_stay_unknown(lua):  # noqa: F811
     lua.execute(WORLD + "COMBAT = true; PX = nil; frame()")
     c = _sample(lua).companion

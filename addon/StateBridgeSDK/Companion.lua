@@ -154,7 +154,11 @@ local function spellWord(name, hasTarget, hasPartner)
     local okU, usable, lacking = pcall(C_Spell.IsSpellUsable, name)
     if okU and type(usable) == "boolean" and not secret(usable) then
       v = v + 4 + (usable and 8 or 0)
-      if type(lacking) == "boolean" and not secret(lacking) and lacking then v = v + 16 end
+      local short = type(lacking) == "boolean" and not secret(lacking) and lacking
+      if short then v = v + 16 end
+      -- The book can list spells for later levels. Two independent answers must agree before hiding one.
+      if not usable and not short and type(info) == "table" and C_SpellBook
+          and get(C_SpellBook.IsSpellKnown, info.spellID) == false then return 1 end
     end
   end
   local cd = get(C_Spell.GetSpellCooldown, name)
