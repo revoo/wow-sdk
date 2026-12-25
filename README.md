@@ -1,10 +1,10 @@
-# wow-sdk 0.3 · StateBridgeSDK wire 2
+# wow-sdk 0.4 · StateBridgeSDK wire 2
 
 `chat_edit_open` reports chat keyboard focus. A visible idle box is closed. Incomplete readings remain unknown unless a focused box is found.
 
 A synchronous hardware abstraction layer for WoW: Forever (Interface 16001).
 Windows capture and decoding work while disarmed. The matching StateBridgeSDK
-addon paints 249 cells in a 664 × 102 px strip, five health and power bars, and
+addon paints 277 cells in a 664 × 102 px strip, five health and power bars, and
 optional nameplate markers. The package keeps its NumPy navigation and steering
 tools.
 
@@ -65,9 +65,9 @@ StateBridgeSDK binds fixed keys for a two-player party through temporary overrid
 | F10 | `/follow party1` | F12 | Interact with target |
 | `[` | Rebirth on party1 | `,` / `.` | Cure Poison on party1 / yourself |
 | `\` | Best drink in your bags | `-` | Stop casting |
-| `` ` `` | Next quest offer | Backspace | Open the marked offer |
+| `` ` `` | Next quest in the list, or next reward | Backspace | Open the marked quest |
 | `9` | Accept the visible quest | `=` | Release spirit, or reclaim a corpse as a ghost |
-| `0` | Accept a resurrection | | |
+| `0` | Accept a resurrection, or hand in the visible quest for the marked reward | | |
 
 Logging in during combat delays binding until combat ends. `state.companion.bindings_ready` reports it. The addon
 reports no keys through pixels. A guarded
@@ -127,7 +127,7 @@ may retain the message. Diagnostics omit the text.
 
 ## Two-player party observations
 
-`state.companion` is an optional block in cells 131–248 with its own magic, counter and checksum. It is `None` with an
+`state.companion` is an optional block in cells 131–276 with its own magic, counter and checksum. It is `None` with an
 older addon or a damaged sample, while the rest of `state` stays valid.
 
 ```python
@@ -138,7 +138,7 @@ if state and state.companion and state.companion.partner:
 ```
 
 It carries your name, class, race, zone, subzone and instance type, the partner's position and target, 24 druid spells
-by name, selected auras, drinks, quest offers and the spell behind the latest cast event. Auras are readable only
+by name, selected auras, drinks, quest offers, reward choices and the spell behind the latest cast event. Auras are readable only
 outside combat. Partner position uses `UnitPosition`, then the zone map. Enemies and NPCs have no readable position.
 These fields passed Lua round trips. Live accuracy still needs checking in game.
 

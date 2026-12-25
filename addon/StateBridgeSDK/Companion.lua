@@ -1,9 +1,9 @@
--- Optional companion block: 118 cells for a two-player party (cells 131..248).
--- Observes identity, place, partner position, druid spells, readable auras, supplies and quest offers.
+-- Optional companion block: 146 cells for a two-player party (cells 131..276).
+-- Observes identity, place, partner position, druid spells, readable auras, supplies, quest offers and quest rewards.
 -- Layout matches wow_sdk/companion.py. Any failure blanks this block and leaves the core strip alone.
 local _, NS = ...
 
-local BASE, SIZE, MAGIC = 131, 118, 0x434D01
+local BASE, SIZE, MAGIC = 131, 146, 0x434D02
 local TWO24, WORLD_SCALE = 16777216, 16
 local PARTNER = "party1"
 
@@ -36,6 +36,8 @@ local spellIds, costs, costsAt = {}, {}, -100
 local auras = { player = { at = -1 }, party1 = { at = -1 } }
 local supplies = { at = -100, drinks = 0, foods = 0, seeds = 0 }
 local cursor, cursorKey = 1, ""
+local rewardCursor, rewardKey = 1, 0
+local MAX_CHOICES = 8
 
 local function num(v) return type(v) == "number" and not secret(v) end
 local function text(v) return type(v) == "string" and not secret(v) and v or nil end
@@ -207,10 +209,22 @@ local function offers(stage)
     for _, quest in ipairs(get(C_GossipInfo.GetAvailableQuests) or {}) do
       if num(quest.questID) then rows[#rows + 1] = { id = quest.questID, title = text(quest.title) } end
     end
+    for _, quest in ipairs(get(C_GossipInfo.GetActiveQuests) or {}) do
+      if num(quest.questID) then
+        rows[#rows + 1] = { id = quest.questID, title = text(quest.title), active = true,
+          done = not secret(quest.isComplete) and quest.isComplete == true }
+      end
+    end
   elseif stage == "greeting" then
     for i = 1, get(GetNumAvailableQuests) or 0 do
       local ok, _, _, _, _, id = pcall(GetAvailableQuestInfo, i)
       rows[#rows + 1] = { id = ok and num(id) and id or 0, title = text(get(GetAvailableTitle, i)), greeting = i }
+    end
+    for i = 1, get(GetNumActiveQuests) or 0 do
+      local ok, title, done = pcall(GetActiveTitle, i)
+      local id = get(GetActiveQuestID, i)
+      rows[#rows + 1] = { id = num(id) and id or 0, title = ok and text(title) or nil, greeting = i, active = true,
+        done = ok and not secret(done) and done == true }
     end
   end
   while #rows > 31 do table.remove(rows) end
@@ -231,9 +245,42 @@ local function currentOffers()
   return stage, rows
 end
 
+-- Reward choices on the completion page. Item facts can take a moment to load.
+local function rewardChoices()
+  local count = get(GetNumQuestChoices)
+  if not num(count) then return end
+  local quest = get(GetQuestID) or 0
+  if quest ~= rewardKey then rewardKey, rewardCursor = quest, 1 end
+  if rewardCursor > count then rewardCursor = 1 end
+  local rows, ready = {}, count <= MAX_CHOICES
+  for i = 1, math.min(count, MAX_CHOICES) do
+    local row = { facts = 0, price = 0 }
+    local ok, title, _, _, quality, usable = pcall(GetQuestItemInfo, "choice", i)
+    row.name = ok and text(title) or nil
+    local link = get(GetQuestItemLink, "choice", i)
+    local okI, id, _, _, _, _, class, subclass
+    if link then okI, id, _, _, _, _, class, subclass = pcall(C_Item.GetItemInfoInstant, link) end
+    if okI and num(id) and num(class) and num(subclass) then
+      local okF, _, _, _, level, _, _, _, _, _, _, price = pcall(C_Item.GetItemInfo, link)
+      level, price = okF and num(level) and level or 0, okF and num(price) and price or 0
+      row.price = price
+      row.facts = 8388608 + class % 32 + subclass % 32 * 32 + (usable == true and 1024 or 0)
+        + (num(quality) and quality or 0) % 8 * 2048 + math.min(level, 511) * 16384
+    else ready = false end
+    if not row.name then ready = false end
+    rows[i] = row
+  end
+  return count, rows, ready
+end
+
 -- Button handlers in Bindings.lua. Each performs one visible step for one keypress.
 function NS.offerNext()
   if not get then return end
+  if dialogStage() == "complete" then
+    local count = rewardChoices()
+    rewardCursor = rewardCursor % math.max(1, count or 1) + 1
+    return
+  end
   local _, rows = currentOffers()
   cursor = cursor % math.max(1, #rows) + 1
 end
@@ -243,8 +290,11 @@ function NS.offerOpen()
   local stage, rows = currentOffers()
   local row = rows[cursor]
   if not row then return end
-  if stage == "gossip" then C_GossipInfo.SelectAvailableQuest(row.id)
-  elseif stage == "greeting" then SelectAvailableQuest(row.greeting) end
+  if stage == "gossip" then
+    if row.active then C_GossipInfo.SelectActiveQuest(row.id) else C_GossipInfo.SelectAvailableQuest(row.id) end
+  elseif stage == "greeting" then
+    if row.active then SelectActiveQuest(row.greeting) else SelectAvailableQuest(row.greeting) end
+  end
 end
 
 function NS.offerAccept()
@@ -258,8 +308,19 @@ function NS.releaseOrReclaim()
   elseif get and get(UnitIsDead, "player") == true then RepopMe() end
 end
 
-function NS.acceptResurrect()
-  if get and get(UnitIsDead, "player") == true or get and get(UnitIsGhost, "player") == true then AcceptResurrect() end
+-- Dead takes a resurrection. Alive hands in the visible quest, unless that would cost money.
+function NS.resurrectOrHandIn()
+  if not get then return end
+  if get(UnitIsDead, "player") == true or get(UnitIsGhost, "player") == true then AcceptResurrect() return end
+  local stage = dialogStage()
+  if (stage ~= "progress" and stage ~= "complete") or get(GetQuestMoneyToGet) ~= 0 then return end
+  if stage == "progress" then
+    local able = get(IsQuestCompletable)
+    if able == true or able == 1 then CompleteQuest() end
+    return
+  end
+  local count = rewardChoices()
+  if count then GetQuestReward(count > 0 and rewardCursor or 0) end
 end
 
 -- Paint ----------------------------------------------------------------------
@@ -348,7 +409,8 @@ function NS.paintCompanion(write, counter, lib)
   local index = #rows > 0 and math.floor((get(GetTime) or 0) * 10) % #rows + 1 or 0
   local unit = npcUnit(stage)
   put(51, (STAGES[stage] or 0) + #rows * 8 + (#rows > 0 and cursor or 0) * 256 + index * 8192
-    + (stage and stage ~= "closed" and pair(get(UnitIsUnit, unit, PARTNER), 18) + pair(get(UnitIsUnit, unit, PARTNER .. "target"), 20) or 0))
+    + (stage and stage ~= "closed" and pair(get(UnitIsUnit, unit, PARTNER), 18) + pair(get(UnitIsUnit, unit, PARTNER .. "target"), 20) or 0)
+    + (index > 0 and rows[index].active and 4194304 or 0) + (index > 0 and rows[index].done and 8388608 or 0))
   if stage and stage ~= "closed" then put(52, guid(unit)) end
   if stage == "detail" or stage == "progress" or stage == "complete" then
     local id = get(GetQuestID)
@@ -361,6 +423,25 @@ function NS.paintCompanion(write, counter, lib)
   name(71, 11, get(GetZoneText))
   name(82, 11, get(GetSubZoneText))
   for i, spell in ipairs(SPELLS) do put(92 + i, spellWord(spell, hasTarget, hasPartner)) end
+
+  if stage == "progress" or stage == "complete" then
+    local money = get(GetQuestMoneyToGet)
+    local header = (num(money) and money > 0) and 32768 or 0
+    if stage == "progress" then
+      local able = get(IsQuestCompletable)
+      if able == 1 then able = true end
+      header = header + pair(able, 4)
+    else
+      local count, choices, ready = rewardChoices()
+      if count then
+        local page = #choices > 0 and math.floor((get(GetTime) or 0) * 10) % #choices + 1 or 0
+        header = header + math.min(count, 15) + (count > 0 and rewardCursor or 0) * 64 + page * 1024 + (ready and 16384 or 0)
+        for i, row in ipairs(choices) do put(117 + i, row.facts); put(125 + i, row.price % TWO24) end
+        if page > 0 then name(134, 11, choices[page].name) end
+      end
+    end
+    put(117, header)
+  end
 
   local sum = 0
   for i = 1, SIZE - 2 do

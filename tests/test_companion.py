@@ -201,6 +201,96 @@ def test_offers_rotate_and_buttons_step(lua):  # noqa: F811
     assert lua.globals().ACCEPTED == 458
 
 
+HAND_IN = WORLD + """
+    MONEY, ABLE, CHOICES, LOADED = 0, true, {
+      { "Oak Staff", 2, 10, 900 }, { "Trail Vest", 4, 2, 310 }, { "Linen Wraps", 4, 1, 150 },
+    }, true
+    function GetQuestMoneyToGet() return MONEY end
+    function IsQuestCompletable() return ABLE end
+    function CompleteQuest() DID = "continue" end
+    function GetQuestReward(i) DID = "reward " .. i end
+    function GetNumQuestChoices() return #CHOICES end
+    function GetQuestItemInfo(kind, i) return CHOICES[i][1], 1, 1, 2, i ~= 3 end
+    function GetQuestItemLink(kind, i) return "item:" .. i end
+    C_Item.GetItemInfoInstant = function(link)
+      local row = CHOICES[tonumber(link:sub(6))]
+      if LOADED and row then return 100, "t", "s", "slot", 1, row[2], row[3] end
+    end
+    C_Item.GetItemInfo = function(link)
+      local row = CHOICES[tonumber(tostring(link):match("^item:(%d+)$") or 0)]
+      if row then return row[1], link, 2, 12, 5, "t", "s", 1, "slot", 1, row[4] end
+    end
+    QuestFrame = { IsShown = function() return true end }
+    function GetQuestID() return 456 end
+    function GetTitleText() return "The Balance of Nature" end
+    function page(name)
+      QuestFrameProgressPanel, QuestFrameRewardPanel = nil, nil
+      _G[name] = { IsVisible = function() return true end }
+    end
+"""
+
+
+def _dialogs(lua, times, reader=None):  # noqa: F811
+    reader = reader or CompanionReader()
+    for t in times:
+        lua.globals().T = t
+        lua.execute("frame()")
+        image, origin = _lua_image(lua)
+        words = read_words(image, origin)
+        yield reader.feed(tuple(words[COMPANION:]), words[COUNTER]).dialog
+
+
+def test_finished_quests_are_listed_and_opened(lua):  # noqa: F811
+    lua.execute(HAND_IN + """
+        GossipFrame.IsShown = function() return true end
+        C_GossipInfo = {
+          GetAvailableQuests = function() return { { questID = 458, title = "New" } } end,
+          GetActiveQuests = function()
+            return { { questID = 456, title = "Done", isComplete = true }, { questID = 459, title = "Open" } }
+          end,
+          SelectAvailableQuest = function(id) OPENED = "new " .. id end,
+          SelectActiveQuest = function(id) OPENED = "active " .. id end,
+        }
+    """)
+    *_, last = _dialogs(lua, (2000.0, 2000.1, 2000.2))
+    assert [(o.id, o.turn_in, o.complete) for o in last.offers] == [
+        (458, False, False), (456, True, True), (459, True, False)]
+    lua.execute("NS.offerNext(); NS.offerOpen()")
+    assert lua.globals().OPENED == "active 456"
+
+
+def test_progress_page_continues_only_when_free_and_finished(lua):  # noqa: F811
+    lua.execute(HAND_IN + "page('QuestFrameProgressPanel'); ABLE = false; NS.resurrectOrHandIn()")
+    (unfinished,) = _dialogs(lua, (2000.0,))
+    assert (unfinished.stage, unfinished.quest_id, unfinished.completable) == ("progress", 456, False)
+    assert lua.globals().DID is None
+    lua.execute("ABLE, MONEY = true, 500; NS.resurrectOrHandIn()")
+    (costly,) = _dialogs(lua, (2001.0,))
+    assert costly.costs_money and lua.globals().DID is None
+    lua.execute("MONEY = 0; NS.resurrectOrHandIn()")
+    assert lua.globals().DID == "continue"
+
+
+def test_rewards_carry_item_types_and_the_marked_one_is_taken(lua):  # noqa: F811
+    lua.execute(HAND_IN + "page('QuestFrameRewardPanel'); LOADED = false")
+    *_, waiting = _dialogs(lua, (2000.0, 2000.1, 2000.2))
+    assert waiting.reward_count == 3 and waiting.rewards is None
+    lua.execute("LOADED = true")
+    *_, page = _dialogs(lua, (2001.0, 2001.1, 2001.2))
+    staff, vest, wraps = page.rewards
+    assert (vest.name, vest.item_class, vest.item_subclass, vest.usable) == ("Trail Vest", 4, 2, True)
+    assert (staff.price, staff.level, staff.quality, wraps.usable) == (900, 12, 2, False)
+    assert page.reward_cursor == 1
+    lua.execute("NS.offerNext()")
+    (moved,) = _dialogs(lua, (2002.0,))
+    assert moved.reward_cursor == 2
+    lua.execute("NS.resurrectOrHandIn()")
+    assert lua.globals().DID == "reward 2"
+    lua.execute("CHOICES = {}; NS.resurrectOrHandIn()")
+    (empty,) = _dialogs(lua, (2003.0,))
+    assert empty.rewards == () and lua.globals().DID == "reward 0"
+
+
 def test_life_buttons_and_popups(lua):  # noqa: F811
     lua.execute(WORLD + """
         function RepopMe() DID = "release" end
@@ -208,7 +298,7 @@ def test_life_buttons_and_popups(lua):  # noqa: F811
         function AcceptResurrect() DID = "resurrect" end
         C_DeathInfo = { GetCorpseMapPosition = function() return { x = 0.1, y = 0.2 } end }
         StaticPopup1.which = "DEATH"; S.popup = true; frame()
-        NS.releaseOrReclaim(); NS.acceptResurrect()
+        NS.releaseOrReclaim(); NS.resurrectOrHandIn()
     """)
     assert lua.globals().DID is None  # Alive: neither key does anything.
     assert _sample(lua).companion.popup == "death"
@@ -249,6 +339,6 @@ def test_spell_order_matches_the_addon(lua):  # noqa: F811
     assert tuple(part.strip().strip('"') for part in block.replace("\n", " ").split(",") if part.strip()) == SPELLS
 
 
-@pytest.mark.parametrize("count", [0, 117, 119])
+@pytest.mark.parametrize("count", [0, 118, 145, 147])
 def test_wrong_size_is_rejected(count):
     assert CompanionReader().feed((0,) * count, 0) is None

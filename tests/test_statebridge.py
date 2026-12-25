@@ -777,7 +777,7 @@ def test_lua_secret_values_zero_errors(lua) -> None:
     # Zero Lua errors
     lua.execute("SlashCmdList.STATEBRIDGESDK('')")
     lines = list(lua.globals().PRINTED_LINES.values())
-    assert any("StateBridgeSDK 0.3.0:" in line and "0 errors" in line for line in lines)
+    assert any("StateBridgeSDK 0.4.0:" in line and "0 errors" in line for line in lines)
 
 
 def test_lua_bonus_bar_offset_and_combat_events(lua) -> None:
@@ -1120,4 +1120,4 @@ def test_fixed_party_bindings(lua):
     from wow_sdk.keys import VK
 
     assert {key.lower() for key in dict(lua.globals().bound)} <= VK.keys()
-    assert N_CELLS == 249
+    assert N_CELLS == 277

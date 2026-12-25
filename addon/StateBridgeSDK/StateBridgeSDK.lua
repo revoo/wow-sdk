@@ -1,13 +1,13 @@
--- StateBridgeSDK wire 2: 103 core cells, 28 optional Q1 cells and 118 optional companion cells in four rows,
+-- StateBridgeSDK wire 2: 103 core cells, 28 optional Q1 cells and 146 optional companion cells in four rows,
 -- five bars and nameplate markers.
 -- Layout matches wow_sdk/statebridge.py (PROTOCOL_MAGIC = 0x534402). Reads only; sends no input.
 
 local ADDON, NS = ...
-local VERSION = "0.3.0"
+local VERSION = "0.4.0"
 
 local CFG = {
   CELL = 8, MARGIN = 4, BAR_W = 500, BAR_H = 10, BAR_GAP = 4, MARK = 8,
-  MAX_PLATES = 10, PLATE_CELLS = 3, NAME_CELLS = 11, N_CELLS = 249, COMPANION = 131, BASE_CELLS = 83,
+  MAX_PLATES = 10, PLATE_CELLS = 3, NAME_CELLS = 11, N_CELLS = 277, COMPANION = 131, BASE_CELLS = 83,
   NAME_HOLD = 0.1, FALL_MIN_S = 0.3, GCD_MAX = 1.5, WORLD_SCALE = 16,
   FULL24 = 16777215, TWO24 = 16777216, PROTOCOL_MAGIC = 0x534402,
   SKIN_LINE = 393, SKINNABLE = UNIT_SKINNABLE_LEATHER or "Skinnable",

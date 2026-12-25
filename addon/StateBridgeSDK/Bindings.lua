@@ -24,7 +24,7 @@ local MACROS = {
 local CLICKS = {
   { "`", "OfferNext", "offerNext" }, { "BACKSPACE", "OfferOpen", "offerOpen" },
   { "9", "OfferAccept", "offerAccept" }, { "=", "ReleaseOrReclaim", "releaseOrReclaim" },
-  { "0", "AcceptResurrect", "acceptResurrect" },
+  { "0", "ResurrectOrHandIn", "resurrectOrHandIn" },
 }
 local drink
 

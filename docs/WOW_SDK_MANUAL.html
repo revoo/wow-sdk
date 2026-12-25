@@ -218,7 +218,7 @@
           <li>• ~3,000 LOC · plain sync Python</li>
           <li>• Only <code class="text-[var(--code-foreground)]">numpy</code> + <code class="text-[var(--code-foreground)]">windows-capture</code></li>
           <li>• DIY targeting &amp; combat in your loop</li>
-          <li>• 249-cell StateBridge + 8-slot bar</li>
+          <li>• 277-cell StateBridge + 8-slot bar</li>
         </ul>
       </div>
     </aside>
@@ -351,7 +351,7 @@
       <section id="mod-2" class="mod-panel mod-theme-2 hidden space-y-5 min-w-0">
         <header class="hero-header bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-2.5 min-w-0">
           <div class="mod-kicker text-xs uppercase tracking-wider">Module 02 · Perception &amp; Blizzard's Sandbox</div>
-          <h2 class="text-xl sm:text-2xl font-bold tracking-tight text-[var(--foreground)]">Native Lua, Secret Values &amp; the 249-Cell StateBridge</h2>
+          <h2 class="text-xl sm:text-2xl font-bold tracking-tight text-[var(--foreground)]">Native Lua, Secret Values &amp; the 277-Cell StateBridge</h2>
           <p class="text-sm text-[var(--muted-foreground)] leading-relaxed">
             WoW: Forever runs the Classic 1–60 world on Mainline <strong class="text-[var(--foreground)]">12.1.5's Midnight security sandbox</strong> (Interface <code class="text-[var(--code-foreground)]">16001</code>, <code class="text-[var(--code-foreground)]">WOW_PROJECT_ID = 18</code>, 4,025 <code class="text-[var(--code-foreground)]">Secret*</code> API entries). Addon Lua cannot do math on or read <code class="text-[var(--code-foreground)]">Secret Values</code>—but Blizzard lets addons feed them straight into UI widgets. StateBridge draws those widgets as flat pixels and decodes them in pure <code class="text-[var(--code-foreground)]">numpy</code>.
           </p>
@@ -381,7 +381,7 @@
 
         <section class="my-4 space-y-2">
 <h3 class="font-semibold">Q1 · Reading a quest</h3>
-<p>The interactive lab below covers the original 103 core cells. In game the upper row continues with 28 optional cells. Cells 103–104 identify the quest frame, 105–116 carry one log entry, 117–127 carry up to eight completed IDs, 128–129 describe the visible dialog and 130 checks the quest payload. Two more rows hold cells 131–248, the optional two-player block behind <code>state.companion</code>. It has its own magic, counter and checksum.</p>
+<p>The interactive lab below covers the original 103 core cells. In game the upper row continues with 28 optional cells. Cells 103–104 identify the quest frame, 105–116 carry one log entry, 117–127 carry up to eight completed IDs, 128–129 describe the visible dialog and 130 checks the quest payload. Two more rows hold cells 131–276, the optional two-player block behind <code>state.companion</code>. It has its own magic, counter and checksum.</p>
 <pre>from wow_sdk import QuestieDB
 db = QuestieDB()
 print(db.quest(7))

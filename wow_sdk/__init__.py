@@ -24,7 +24,7 @@ from .capture import Frame, FrameSourceBase, GameWindow, WindowCaptureSource, fi
 from .chatlink import PartyMessage
 from .clearance import Clearance
 from .clock import Clock, ManualClock, SystemClock
-from .companion import Auras, CastEvent, Companion, Dialog, Partner, QuestOffer, Spell
+from .companion import Auras, CastEvent, Companion, Dialog, Partner, QuestOffer, Reward, Spell
 from .interlocks import Interlocks
 from .keys import VK, Hotkey, MoveKeys, parse_hotkey
 from .navmesh import NavMesh, NavMeshManager, NavMeshStore, Roads, Route
@@ -94,6 +94,7 @@ __all__ = [
     "RangeState",
     "Reaction",
     "Release",
+    "Reward",
     "Roads",
     "Rounder",
     "Route",

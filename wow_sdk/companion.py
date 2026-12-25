@@ -1,4 +1,4 @@
-"""Optional observations for a two-player party, decoded from wire cells 131..248.
+"""Optional observations for a two-player party, decoded from wire cells 131..276.
 
 `state.companion` is `None` whenever the installed addon is older, the block is
 damaged or it was not painted this frame. The rest of `GameState` stays valid.
@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Literal
 
-CELLS, MAGIC = 118, 0x434D01
+CELLS, MAGIC = 146, 0x434D02
 FULL24, WORLD_SCALE = 0xFFFFFF, 16
 
 SPELLS: tuple[str, ...] = (
@@ -97,10 +97,31 @@ class Partner:
 
 @dataclass(frozen=True, slots=True)
 class QuestOffer:
-    """One quest an NPC is offering in the open window."""
+    """One quest listed in the open NPC window."""
 
     id: int
     title: str | None = None
+    turn_in: bool = False
+    """`True` for a quest already in your log, listed here so it can be handed in."""
+    complete: bool = False
+    """Whether the window marks that quest as finished."""
+
+
+@dataclass(frozen=True, slots=True)
+class Reward:
+    """One item you may choose on a quest's completion page."""
+
+    name: str
+    item_class: int
+    """WoW item class. Armor is 4, weapons are 2."""
+    item_subclass: int
+    """For armor: 1 cloth, 2 leather, 3 mail, 4 plate."""
+    usable: bool
+    quality: int
+    level: int
+    """Item level, or `0` while unknown."""
+    price: int
+    """Vendor price in copper, or `0` while unknown."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +143,15 @@ class Dialog:
     """Whether `party1` shared this quest."""
     is_partner_target: bool | None = None
     """Whether this NPC is what `party1` has selected."""
+    completable: bool | None = None
+    """On a progress page, whether the quest can be handed in now."""
+    costs_money: bool = False
+    """Whether handing it in takes money from you."""
+    reward_count: int = 0
+    rewards: tuple[Reward, ...] | None = None
+    """Reward choices in window order, `()` when there is nothing to choose, `None` until every item is known."""
+    reward_cursor: int = 0
+    """The 1-based reward the addon would take."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +262,7 @@ class CompanionReader:
     def __init__(self) -> None:
         self._key: tuple[object, ...] = ()
         self._rows: dict[int, QuestOffer] = {}
+        self._names: dict[int, str] = {}
 
     def feed(self, cells: tuple[int, ...], counter: int) -> Companion | None:
         """Return the block's observations, or `None` when it is absent, stale or damaged."""
@@ -260,13 +291,31 @@ class CompanionReader:
         word = c[51]
         stage, count, index = STAGES[word & 7], word >> 3 & 31, word >> 13 & 31
         npc, title = _guid(c[52]), _text(c[55:71])
-        key = stage, npc, count
+        key = stage, npc, count, c[53], c[117] & 15
         if key != self._key:
-            self._key, self._rows = key, {}
+            self._key, self._rows, self._names = key, {}, {}
         dialog = Dialog(stage, npc, c[53] or None, None, count, None, word >> 8 & 31, _pair(word, 18), _pair(word, 20))
         if stage not in ("gossip", "greeting"):
-            return replace(dialog, title=title)
+            return self._rewards(replace(dialog, title=title), c)
         if 0 < index <= count:
-            self._rows[index] = QuestOffer(c[54], title)
+            self._rows[index] = QuestOffer(c[54], title, bool(word >> 22 & 1), bool(word >> 23 & 1))
         complete = len(self._rows) == count
         return replace(dialog, offers=tuple(self._rows[i] for i in range(1, count + 1)) if complete else None)
+
+    def _rewards(self, dialog: Dialog, c: tuple[int, ...]) -> Dialog:
+        header = c[117]
+        dialog = replace(dialog, costs_money=bool(header >> 15 & 1))
+        if dialog.stage == "progress":
+            return replace(dialog, completable=_pair(header, 4))
+        if dialog.stage != "complete":
+            return dialog
+        count, page, name = header & 15, header >> 10 & 15, _text(c[134:145])
+        if 0 < page <= count and name:
+            self._names[page] = name
+        rewards = None
+        if header >> 14 & 1 and len(self._names) == count:
+            rewards = tuple(
+                Reward(self._names[i + 1], f & 31, f >> 5 & 31, bool(f >> 10 & 1), f >> 11 & 7, f >> 14 & 511,
+                       c[126 + i])
+                for i, f in enumerate(c[118:118 + count]))
+        return replace(dialog, reward_count=count, rewards=rewards, reward_cursor=header >> 6 & 15)
