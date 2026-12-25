@@ -1,9 +1,10 @@
 ## Interface: 16001
 ## Title: StateBridgeSDK
-## Notes: Wire 2 pixel observations for wow-sdk. F10 follows party1.
-## Version: 0.2.0
+## Notes: Wire 2 pixel observations for wow-sdk, plus fixed keys for a two-player party.
+## Version: 0.3.0
 ## SavedVariables: StateBridgeSDKLoadSerial
 
 Chat.lua
+Companion.lua
 Bindings.lua
 StateBridgeSDK.lua

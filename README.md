@@ -1,10 +1,10 @@
-# wow-sdk 0.2 · StateBridgeSDK wire 2
+# wow-sdk 0.3 · StateBridgeSDK wire 2
 
 `chat_edit_open` reports chat keyboard focus. A visible idle box is closed. Incomplete readings remain unknown unless a focused box is found.
 
 A synchronous hardware abstraction layer for WoW: Forever (Interface 16001).
 Windows capture and decoding work while disarmed. The matching StateBridgeSDK
-addon paints 131 cells in a 664 × 86 px strip, five health and power bars, and
+addon paints 249 cells in a 664 × 102 px strip, five health and power bars, and
 optional nameplate markers. The package keeps its NumPy navigation and steering
 tools.
 
@@ -12,7 +12,7 @@ tools.
 
 Use Python 3.13+ and a matched Python package and addon from the same revision.
 Enable only that addon, restart the client for a new TOC, and check `/sbsdk`.
-The nominal minimum capture size is 668 × 90 px with margins. Verify actual
+The nominal minimum capture size is 668 × 106 px with margins. Verify actual
 scale and visibility in the game. The wire 1 SDK and legacy Spectre addon use
 different formats.
 
@@ -55,8 +55,22 @@ Release remains available across faults. Ctrl+0 disarms and attempts to release
 every key, even during blocked application work. Cleanup cannot cancel native
 follow or recover from forced termination.
 
-StateBridgeSDK reserves F10 for `/follow party1` and binds F9 to Rejuvenation and F8 to Healing Touch on a living friendly party1 via temporary secure buttons in Bindings.lua. This applies even when Python is offline. The addon
-does not change saved bindings or report the key through pixels. A guarded
+StateBridgeSDK binds fixed keys for a two-player party through temporary override bindings in Bindings.lua. They work even when Python is offline and never change saved bindings.
+
+| Key | Action | Key | Action |
+| --- | --- | --- | --- |
+| F1 / F2 | Healing Touch / Rejuvenation on yourself | F3 / F4 | Mark of the Wild on party1 / yourself |
+| F5 | Thorns on party1 | F6 | Assist party1 (select their target) |
+| F7 / F11 | Moonfire / Wrath on your target | F8 / F9 | Healing Touch / Rejuvenation on party1 |
+| F10 | `/follow party1` | F12 | Interact with target |
+| `[` | Rebirth on party1 | `,` / `.` | Cure Poison on party1 / yourself |
+| `\` | Best drink in your bags | `-` | Stop casting |
+| `` ` `` | Next quest offer | Backspace | Open the marked offer |
+| `9` | Accept the visible quest | `=` | Release spirit, or reclaim a corpse as a ghost |
+| `0` | Accept a resurrection | | |
+
+Logging in during combat delays binding until combat ends. `state.companion.bindings_ready` reports it. The addon
+reports no keys through pixels. A guarded
 `tap("f10")` reports input delivery only. Move manually to cancel native follow. Wire 2 reports
 `action_page`, `bonus_offset_known` and `action_bar_valid`. A slot's `ready`
 covers cooldown and resource usability. Treat unavailable mapping separately
@@ -110,6 +124,23 @@ draft and clear it manually. Ctrl+0 remains available.
 Live party sends overwrite the Windows clipboard, including images and rich text.
 The /p line remains there even if submission fails. The SDK compares the exact /p text once immediately before Ctrl+V. Clipboard history or sync
 may retain the message. Diagnostics omit the text.
+
+## Two-player party observations
+
+`state.companion` is an optional block in cells 131–248 with its own magic, counter and checksum. It is `None` with an
+older addon or a damaged sample, while the rest of `state` stays valid.
+
+```python
+state = bot.state()
+if state and state.companion and state.companion.partner:
+    c = state.companion
+    print(c.zone, c.subzone, c.partner.pos, c.spell("Wrath").target_in_range, c.dialog.offers)
+```
+
+It carries your name, class, race, zone, subzone and instance type, the partner's position and target, 24 druid spells
+by name, selected auras, drinks, quest offers and the spell behind the latest cast event. Auras are readable only
+outside combat. Partner position uses `UnitPosition`, then the zone map. Enemies and NPCs have no readable position.
+These fields passed Lua round trips. Live accuracy still needs checking in game.
 
 ## Quest observations and QuestieDB
 

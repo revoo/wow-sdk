@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from .companion import Companion
 from .quests import Quests
 
 Point = tuple[float, float]  # (world_x = yards north, world_y = yards west)
@@ -186,6 +187,8 @@ class Plate:
 
     `True` if targeting you, `False` if not, or `None` if unknown.
     """
+    targets_partner: bool | None = None
+    """Whether this unit is currently targeting `party1`, or `None` if unknown."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -704,6 +707,8 @@ class GameState:
 
     quests: Quests | None = None
     """Optional Q1 observations. Check quests.log and quests.completed separately for None."""
+    companion: Companion | None = None
+    """Optional party, place, spell and dialog observations. `None` with an older addon or a damaged block."""
 
     def age_ms(self, now_ns: int) -> float:
         """Calculate how old this snapshot is, in milliseconds.

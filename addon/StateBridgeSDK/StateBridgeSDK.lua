@@ -1,12 +1,13 @@
--- StateBridgeSDK wire 2: 103 core cells and 28 optional Q1 cells in two rows, five bars and nameplate markers.
+-- StateBridgeSDK wire 2: 103 core cells, 28 optional Q1 cells and 118 optional companion cells in four rows,
+-- five bars and nameplate markers.
 -- Layout matches wow_sdk/statebridge.py (PROTOCOL_MAGIC = 0x534402). Reads only; sends no input.
 
 local ADDON, NS = ...
-local VERSION = "0.2.0"
+local VERSION = "0.3.0"
 
 local CFG = {
   CELL = 8, MARGIN = 4, BAR_W = 500, BAR_H = 10, BAR_GAP = 4, MARK = 8,
-  MAX_PLATES = 10, PLATE_CELLS = 3, NAME_CELLS = 11, N_CELLS = 131, BASE_CELLS = 83,
+  MAX_PLATES = 10, PLATE_CELLS = 3, NAME_CELLS = 11, N_CELLS = 249, COMPANION = 131, BASE_CELLS = 83,
   NAME_HOLD = 0.1, FALL_MIN_S = 0.3, GCD_MAX = 1.5, WORLD_SCALE = 16,
   FULL24 = 16777215, TWO24 = 16777216, PROTOCOL_MAGIC = 0x534402,
   SKIN_LINE = 393, SKINNABLE = UNIT_SKINNABLE_LEATHER or "Skinnable",
@@ -169,7 +170,7 @@ end
 
 -- Pixel surface construction -------------------------------------------------
 local strip, physH
-local cells, markers, bars = {}, {}, {}
+local cells, markers, bars, painted = {}, {}, {}, {}
 
 local function noSnap(tex)
   if tex.SetSnapToPixelGrid then tex:SetSnapToPixelGrid(false) end
@@ -180,6 +181,8 @@ local function rgb(tex, c) tex:SetColorTexture(c[1] / 255, c[2] / 255, c[3] / 25
 
 local function word(i, v)
   v = clamp24(v)
+  if painted[i] == v then return end
+  painted[i] = v
   cells[i]:SetColorTexture((v % 256) / 255, (math.floor(v / 256) % 256) / 255, (math.floor(v / 65536) % 256) / 255, 1)
 end
 
@@ -208,13 +211,18 @@ local function build()
   strip:SetScale(768 / physH)
   strip:SetFrameStrata("TOOLTIP")
   strip:SetFrameLevel(9000)
-  strip:SetSize(CFG.BASE_CELLS * CFG.CELL, 86)
+  strip:SetSize(CFG.BASE_CELLS * CFG.CELL, 102)
   strip:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", CFG.MARGIN, CFG.MARGIN)
   for i = 0, CFG.N_CELLS - 1 do
     local t = strip:CreateTexture(nil, "ARTWORK"); t:SetSize(CFG.CELL, CFG.CELL)
-    local extension = i >= CFG.BASE_CELLS
-    t:SetPoint("BOTTOMLEFT", strip, "BOTTOMLEFT", (extension and i - CFG.BASE_CELLS or i) * CFG.CELL,
-      extension and 78 or 0)
+    -- Row 0 sits under the bars. Rows 1..3 stack above them. The companion block starts its own row.
+    local column, y = i, 0
+    if i >= CFG.COMPANION then
+      column = i - CFG.COMPANION
+      y = 86 + math.floor(column / CFG.BASE_CELLS) * CFG.CELL
+      column = column % CFG.BASE_CELLS
+    elseif i >= CFG.BASE_CELLS then column, y = i - CFG.BASE_CELLS, 78 end
+    t:SetPoint("BOTTOMLEFT", strip, "BOTTOMLEFT", column * CFG.CELL, y)
     noSnap(t); rgb(t, CFG.ANCHORS[i + 1] or { 0, 0, 0 }); cells[i] = t
   end
   for i = 0, CFG.MAX_PLATES - 1 do
@@ -361,6 +369,7 @@ local function plateCells(plate, unit)
   local info, hash = unitInfo(unit)
   local att = attackingMe(unit)
   if att ~= nil then info = info + 2 ^ 20 + (att and 2 ^ 21 or 0) end
+  info = info + pairBits(get(UnitIsUnit, unit .. "target", "party1"), 22)
   info = info + (CFG.CLASSES[get(UnitClassification, unit)] or 0) * 2 ^ 17
   local size, w, h = 0, two(plate, "GetSize")
   local scale = get(plate.GetEffectiveScale, plate)
@@ -604,6 +613,9 @@ local function paintQuests()
   word(103, 0x513001)
 end
 
+local companionLib = { get = get, secret = secret, hash24 = hash24, unitName = unitName, npcId = parseNpcId,
+  classes = CFG.CLASSES }
+
 local function paintFrame()
   for i = 4, 102 do word(i, 0) end
   for i = 1, #bars do bars[i]:Hide() end
@@ -720,6 +732,14 @@ local function paintFrame()
   end
   word(103, 0)
   pcall(paintQuests)
+  word(CFG.COMPANION, 0)
+  if NS.paintCompanion then
+    local okC, errC = pcall(NS.paintCompanion, word, st.counter, companionLib)
+    if not okC then
+      word(CFG.COMPANION, 0)
+      if not st.companionErr then st.companionErr = tostring(errC) end
+    end
+  end
   word(IDX.COUNTER, st.counter)
   word(102, st.counter)
   word(IDX.PROTOCOL, CFG.PROTOCOL_MAGIC)
@@ -838,6 +858,8 @@ SLASH_STATEBRIDGESDK1 = "/sbsdk"
 SlashCmdList.STATEBRIDGESDK = function()
   print(("StateBridgeSDK %s: frame %d, %d errors"):format(VERSION, st.counter, st.errors))
   print(("  dropped party messages: %d"):format(NS.chatDropped()))
+  print(("  keys bound: %s, companion block: %s"):format(NS.bindingsReady and "yes" or "no",
+    st.companionErr or (NS.paintCompanion and "ok" or "missing")))
   local shown = 0; for i = 0, CFG.MAX_PLATES - 1 do if markers[i] and markers[i]:IsShown() then shown = shown + 1 end end
   print(("  plates: %d markers shown%s"):format(shown, st.markErr and (" (pin err: " .. st.markErr .. ")") or ""))
 end

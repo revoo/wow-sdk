@@ -13,7 +13,7 @@ Read this entire file before work. AGENTS.md and GEMINI.md are identical here. K
 
 ## SDK-specific contracts
 
-- The current baseline is WoW Forever interface 16001, StateBridgeSDK wire 2, 103 cells in two rows, five bars and optional nameplate markers. Check these details against the checkout. Older Spectre experiments and the wire 1 layout are historical donors. Avoid silent autodetection or mixed protocol readers.
+- The current baseline is WoW Forever interface 16001, StateBridgeSDK wire 2, 103 core cells plus optional quest and companion cells in four rows, five bars and optional nameplate markers. Check these details against the checkout. Older Spectre experiments and the wire 1 layout are historical donors. Avoid silent autodetection or mixed protocol readers.
 - For a wire change, first identify the actual consumer and minimum fact needed. Audit stale or occupied squares before allocation. Check both directions through Lua, Python, bounds, validity, clearing, version checks, rendering fixtures and documentation. Test absent values and transitions as well as populated samples. Treat hidden bars and unavailable fields distinctly from real zero values.
 - The manual can describe ideas outside today's pixel strip. When retiring a field, update diagrams, examples and tables. Label a useful future approach as possible and unavailable on the current wire. Do not reserve pixels solely because a manual once mentioned them.
 - Future quest work, if requested, should keep live observations and static QuestieDB lookups independent. The owner decides which quest to pursue. Older macro generators, quest planners, outbound chat and automatic targeting are outside a general SDK maintenance task.

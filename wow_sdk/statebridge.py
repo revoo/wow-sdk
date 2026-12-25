@@ -13,6 +13,8 @@ import numpy as np
 
 from .chatlink import PartyMessages
 from .clock import Clock
+from .companion import CELLS as COMPANION_CELLS
+from .companion import CompanionReader
 from .quests import QuestReader
 from .slot import Latest
 from .types import (
@@ -36,8 +38,10 @@ CELL, MARGIN, BAR_W, BAR_H, BAR_GAP = 8, 4, 500, 10, 4
 BAR_PITCH = BAR_H + BAR_GAP
 MARK, MARK_STRIDE, MARK_TOL = 8, 3, 3
 MAX_PLATES, PLATE_CELLS, NAME_CELLS = 10, 3, 11
-BASE_CELLS, N_CELLS, EXT_Y = 83, 131, 78
-STRIP_W, STRIP_H = BASE_CELLS * CELL, EXT_Y + CELL
+BASE_CELLS, EXT_Y, COMPANION, COMPANION_Y = 83, 78, 131, 86
+N_CELLS = COMPANION + COMPANION_CELLS
+TOP_Y = COMPANION_Y + (COMPANION_CELLS - 1) // BASE_CELLS * CELL
+STRIP_W, STRIP_H = BASE_CELLS * CELL, TOP_Y + CELL
 SEARCH_W, SEARCH_H = max(STRIP_W, BAR_W) + 160, STRIP_H + 160
 
 ANCHORS: list[tuple[int, int, int]] = [(255, 0, 255), (255, 255, 0), (0, 255, 128)]
@@ -87,7 +91,7 @@ LEADER_SOURCES: tuple[Literal["absent", "party_leader", "first_party_member", "a
 ) = range(24)
 
 P_ATTACKABLE, P_DEAD, P_COMBAT, P_PLAYER, P_GUID, P_SIZE, P_TAPPED = range(10, 17)
-P_CLASS, P_ATT_KNOWN, P_ATT = 17, 20, 21
+P_CLASS, P_ATT_KNOWN, P_ATT, P_PARTNER_KNOWN, P_PARTNER = 17, 20, 21, 22, 23
 
 ERRORS: tuple[str | None, ...] = (None, "facing", "range", "sight", "other", "too_close", None, None)
 REACTIONS: tuple[Reaction | None, ...] = (None, "hostile", "neutral", "friendly")
@@ -126,6 +130,9 @@ def guid_hash(guid: str) -> str:
 
 
 def cell_rect(origin: tuple[int, int], index: int) -> tuple[int, int, int, int]:
+    if index >= COMPANION:
+        row, column = divmod(index - COMPANION, BASE_CELLS)
+        return origin[0] + column * CELL, origin[1] - COMPANION_Y - row * CELL, CELL, CELL
     if index >= BASE_CELLS:
         return origin[0] + (index - BASE_CELLS) * CELL, origin[1] - EXT_Y, CELL, CELL
     return origin[0] + index * CELL, origin[1], CELL, CELL
@@ -184,6 +191,7 @@ def _plate(cells: list[int]) -> Plate:
         attackable=bit(P_ATTACKABLE), dead=bit(P_DEAD), in_combat=bit(P_COMBAT), player=bit(P_PLAYER),
         guid=f"{guid:06x}" if bit(P_GUID) else None, tapped=bit(P_TAPPED),
         classification=CLASSES[(info >> P_CLASS) & 7], targets_me=_pair(info, P_ATT_KNOWN, P_ATT),
+        targets_partner=_pair(info, P_PARTNER_KNOWN, P_PARTNER),
     )
 
 
@@ -192,6 +200,7 @@ def _plate_cells(p: Plate) -> list[int]:
     bits = {P_ATTACKABLE: p.attackable, P_DEAD: p.dead, P_COMBAT: p.in_combat, P_PLAYER: p.player,
             P_GUID: p.guid is not None, P_SIZE: p.size is not None, P_TAPPED: p.tapped}
     info |= sum(1 << i for i, on in bits.items() if on) | _pair_bits(p.targets_me, P_ATT_KNOWN, P_ATT)
+    info |= _pair_bits(p.targets_partner, P_PARTNER_KNOWN, P_PARTNER)
     size = (p.size[0] | (p.size[1] << 12)) if p.size else 0
     return [size, info, int(p.guid, 16) if p.guid else 0]
 
@@ -277,7 +286,7 @@ def decode(
     words: list[int], bars: dict[str, float | None], *, t_mono_ns: int = 0, frame_id: int = 0
 ) -> GameState | None:
     """Decode the committed wire envelope and optional observations."""
-    if (len(words) not in (103, N_CELLS) or words[PROTOCOL] != PROTOCOL_MAGIC
+    if (len(words) not in (103, COMPANION, N_CELLS) or words[PROTOCOL] != PROTOCOL_MAGIC
             or not 0 < words[SESSION] <= FULL24 or words[COMMIT] != words[COUNTER] or t_mono_ns < 0):
         return None
     ext = words[META]
@@ -389,13 +398,14 @@ def decode(
         bonus_offset_known=bonus_known, action_bar_valid=bar_valid,
         leader_sample_valid=leader_valid, leader_source=source, roster_generation=generation,
         leader=leader, chat_transport_valid=chat_valid,
-        quests=QuestReader().feed(tuple(words[103:]), words[COUNTER]) if len(words) > 103 else None,
+        quests=QuestReader().feed(tuple(words[103:COMPANION]), words[COUNTER]) if len(words) > 103 else None,
+        companion=CompanionReader().feed(tuple(words[COMPANION:]), words[COUNTER]) if len(words) > COMPANION else None,
     )
 
 
 def locate(img_bgr: np.ndarray, tol: int = 24) -> tuple[int, int] | None:
     """Find cell 0's top-left pixel by the 3-cell anchor sequence in the bottom-left ROI."""
-    if not _in_bounds(img_bgr, (0, EXT_Y)):
+    if not _in_bounds(img_bgr, (0, TOP_Y)):
         return None
     h, w = img_bgr.shape[:2]
     y0, x1 = max(0, h - SEARCH_H), min(w, SEARCH_W)
@@ -416,7 +426,7 @@ def _in_bounds(img_bgr: np.ndarray, origin: tuple[int, int]) -> bool:
         return False
     x, y = origin
     h, w = img_bgr.shape[:2]
-    return 0 <= x <= w - STRIP_W and EXT_Y <= y <= h - CELL
+    return 0 <= x <= w - STRIP_W and TOP_Y <= y <= h - CELL
 
 
 def anchors_ok(img_bgr: np.ndarray, origin: tuple[int, int], tol: int = 2) -> bool:
@@ -593,6 +603,8 @@ class StateBridgeWorker:
         self._session: int | None = None
         self._quests = QuestReader()
         self._quest_words: tuple[int, ...] = ()
+        self._companion = CompanionReader()
+        self._companion_words: tuple[int, ...] = ()
         self._chat_words: tuple[int, ...] = ()
         self._seen_ver = 0
         self.on_invalidated: Callable[[], None] | None = None
@@ -628,7 +640,8 @@ class StateBridgeWorker:
             self._origin = None
             return None
         # Assemble optional pages only after the worker validates session and frame order.
-        self._quest_words = tuple(words[103:])
+        self._quest_words = tuple(words[103:COMPANION])
+        self._companion_words = tuple(words[COMPANION:])
         self._chat_words = tuple(words[CHAT_START:COMMIT])
         if self._name_session != s.session or (self._counter is not None and self._backward(s.counter)):
             self._names.clear()
@@ -659,6 +672,7 @@ class StateBridgeWorker:
             self.fault = fault
             self.advanced = False
             self._quests = QuestReader()
+            self._companion = CompanionReader()
             self.states.clear()
             self.messages.invalidate(reset=reset)
             if reset:
@@ -697,7 +711,8 @@ class StateBridgeWorker:
         with self.publish_lock:
             self.advanced = self.fault is None
             self.fault = None
-            state = replace(state, quests=self._quests.feed(self._quest_words, state.counter))
+            state = replace(state, quests=self._quests.feed(self._quest_words, state.counter),
+                            companion=self._companion.feed(self._companion_words, state.counter))
             self.last_good = state
             self._counter, self._session = state.counter, state.session
             if state.chat_transport_valid and state.roster_generation is not None:

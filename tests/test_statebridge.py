@@ -595,7 +595,13 @@ def lua():
     runtime.execute(MOCK_LUA)
     runtime.globals().SRC = ADDON_LUA.read_text(encoding="utf-8")
     runtime.globals().CHAT_SRC = ADDON_LUA.with_name("Chat.lua").read_text(encoding="utf-8")
-    runtime.execute('NS = {}; assert(load(CHAT_SRC))("StateBridgeSDK", NS); assert(load(SRC))("StateBridgeSDK", NS)')
+    runtime.globals().COMPANION_SRC = ADDON_LUA.with_name("Companion.lua").read_text(encoding="utf-8")
+    runtime.execute("""
+      NS = {}
+      assert(load(CHAT_SRC))("StateBridgeSDK", NS)
+      assert(load(COMPANION_SRC))("StateBridgeSDK", NS)
+      assert(load(SRC))("StateBridgeSDK", NS)
+    """)
     runtime.execute(
         """
       function emit_event(ev, ...)
@@ -654,7 +660,7 @@ def test_lua_geometry_and_ui_errors_preserved(lua) -> None:
     strip = next(f for f in g.ALL.values() if f.OnUpdate)
     assert strip.ignore is True and strip.scale == pytest.approx(768 / 1440)
     assert (strip.w, strip.h) == (STRIP_W, STRIP_H)
-    assert (STRIP_W, STRIP_H) == (664, 86)
+    assert (STRIP_W, STRIP_H) == (664, 102)
     p = strip.points[1]
     assert (p[1], p[2], p[3], p[4]) == ("BOTTOMLEFT", "BOTTOMLEFT", MARGIN, MARGIN)
     bars = list(g.BARS_MADE.values())
@@ -771,7 +777,7 @@ def test_lua_secret_values_zero_errors(lua) -> None:
     # Zero Lua errors
     lua.execute("SlashCmdList.STATEBRIDGESDK('')")
     lines = list(lua.globals().PRINTED_LINES.values())
-    assert any("StateBridgeSDK 0.2.0:" in line and "0 errors" in line for line in lines)
+    assert any("StateBridgeSDK 0.3.0:" in line and "0 errors" in line for line in lines)
 
 
 def test_lua_bonus_bar_offset_and_combat_events(lua) -> None:
@@ -1057,32 +1063,61 @@ def test_bad_quest_extension_never_invalidates_core(lua):
 def test_fixed_party_bindings(lua):
     lua.execute("""
         local create = CreateFrame
+        bound = {}
         function CreateFrame(kind, name, parent, template)
           local button = create(kind)
           function button:UnregisterEvent() end
           if kind == "Frame" then return button end
-          assert(kind=="Button" and template=="SecureActionButtonTemplate")
-          button.name = name
-          function button:RegisterForClicks(a,b) assert(a=="AnyDown" and b=="AnyUp") end
-          function button:SetAttribute(k,v) self[k] = v end
+          assert(kind == "Button")
+          button.name, button.secure = name, template == "SecureActionButtonTemplate"
+          function button:RegisterForClicks(...) self.clicks = table.concat({...}, ",") end
+          function button:SetAttribute(k, v) assert(self.secure and not locked); self[k] = v end
           return button
         end
         locked = true
         function InCombatLockdown() return locked end
         function SetOverrideBindingClick(button, priority, key, name, click)
-          assert(not locked and priority and name==button.name and click=="LeftButton")
-          assert(button.type=="macro")
-          bound = bound or {}
-          assert(not bound[key])
-          bound[key] = button.macrotext
+          assert(not locked and priority and name == button.name and click == "LeftButton" and not bound[key])
+          bound[key] = button
         end
+        function SetOverrideBinding(_, priority, key, command) assert(not locked and priority); bound[key] = command end
     """)
-    lua.execute(ADDON_LUA.with_name("Bindings.lua").read_text())
-    lua.execute('emit_event("PLAYER_LOGIN"); assert(not bound)')
-    lua.execute('locked=false; emit_event("PLAYER_REGEN_ENABLED")')
-    assert dict(lua.globals().bound) == {
-        "F10": "/follow party1",
-        "F9": "/cast [@party1,help,nodead] Rejuvenation",
+    lua.globals().BINDINGS_SRC = ADDON_LUA.with_name("Bindings.lua").read_text()
+    lua.execute('assert(load(BINDINGS_SRC))("StateBridgeSDK", NS)')
+    lua.execute('emit_event("PLAYER_LOGIN"); assert(next(bound) == nil and not NS.bindingsReady)')
+    lua.execute('locked=false; emit_event("PLAYER_REGEN_ENABLED"); assert(NS.bindingsReady)')
+    bound = dict(lua.globals().bound)
+    assert bound.pop("F12") == "INTERACTTARGET"
+    macros = {key: b.macrotext.removeprefix("/cancelform [form]\n") for key, b in bound.items() if b.secure}
+    assert all(b.type == "macro" for b in bound.values() if b.secure)
+    assert macros == {
+        "F1": "/cast [@player] Healing Touch",
+        "F2": "/cast [@player] Rejuvenation",
+        "F3": "/cast [@party1,help,nodead] Mark of the Wild",
+        "F4": "/cast [@player] Mark of the Wild",
+        "F5": "/cast [@party1,help,nodead] Thorns",
+        "F6": "/assist [@party1,exists]",
+        "F7": "/cast [@target,harm,nodead] Moonfire",
         "F8": "/cast [@party1,help,nodead] Healing Touch",
+        "F9": "/cast [@party1,help,nodead] Rejuvenation",
+        "F10": "/follow party1",
+        "F11": "/cast [@target,harm,nodead] Wrath",
+        "[": "/cast [@party1,help,dead] Rebirth",
+        ",": "/cast [@party1,help,nodead] Cure Poison",
+        ".": "/cast [@player] Cure Poison",
+        "\\": "",
+        "-": "/stopcasting",
     }
-    assert N_CELLS == 131
+    # Plain buttons fire once, on key down, and reach the companion handlers.
+    assert {key: b.clicks for key, b in bound.items() if not b.secure} == dict.fromkeys(
+        ["`", "BACKSPACE", "9", "=", "0"], "AnyDown")
+    lua.execute("NS.offerNext = function() STEPPED = true end; bound['`']:OnClick(); assert(STEPPED)")
+    lua.execute("NS.setDrink(159)")
+    assert bound["\\"].macrotext == "/use item:159"
+    lua.execute("NS.setDrink(nil)")
+    assert bound["\\"].macrotext == ""
+    # Every key the addon binds must exist in the SDK's key table.
+    from wow_sdk.keys import VK
+
+    assert {key.lower() for key in dict(lua.globals().bound)} <= VK.keys()
+    assert N_CELLS == 249

@@ -24,10 +24,12 @@ from .capture import Frame, FrameSourceBase, GameWindow, WindowCaptureSource, fi
 from .chatlink import PartyMessage
 from .clearance import Clearance
 from .clock import Clock, ManualClock, SystemClock
+from .companion import Auras, CastEvent, Companion, Dialog, Partner, QuestOffer, Spell
 from .interlocks import Interlocks
 from .keys import VK, Hotkey, MoveKeys, parse_hotkey
 from .navmesh import NavMesh, NavMeshManager, NavMeshStore, Roads, Route
 from .questie import QuestieDB
+from .quests import Objective, QuestProgress, Quests
 from .slot import Latest
 from .statebridge import StateBridgeDecoder, StateBridgeWorker
 from .types import (
@@ -50,10 +52,14 @@ from .walker import MeshSteering, Progress, Release, Rounder, Steering, off_cour
 __all__ = [
     "VK",
     "ActionSlot",
+    "Auras",
+    "CastEvent",
     "CdState",
     "Clearance",
     "Clock",
     "CombatEvents",
+    "Companion",
+    "Dialog",
     "FakeActuator",
     "Frame",
     "FrameSourceBase",
@@ -74,12 +80,17 @@ __all__ = [
     "NavMesh",
     "NavMeshManager",
     "NavMeshStore",
+    "Objective",
+    "Partner",
     "PartyMessage",
     "Plate",
     "PlayerState",
     "Point",
     "Progress",
+    "QuestOffer",
+    "QuestProgress",
     "QuestieDB",
+    "Quests",
     "RangeState",
     "Reaction",
     "Release",
@@ -87,6 +98,7 @@ __all__ = [
     "Rounder",
     "Route",
     "SDKStatus",
+    "Spell",
     "StateBridgeDecoder",
     "StateBridgeWorker",
     "Steering",
