@@ -3,7 +3,7 @@
 -- Layout matches wow_sdk/statebridge.py (PROTOCOL_MAGIC = 0x534402). Reads only; sends no input.
 
 local ADDON, NS = ...
-local VERSION = "0.4.0"
+local VERSION = "0.4.1"
 
 local CFG = {
   CELL = 8, MARGIN = 4, BAR_W = 500, BAR_H = 10, BAR_GAP = 4, MARK = 8,
@@ -514,7 +514,8 @@ end
 
 -- Optional Q1 extension. A missing API or broken quest sample must never stop the main strip.
 local logRows, history, logVersion, doneVersion = nil, nil, 0, 0
-local nextLog, nextHistory, lastLog, lastHistory = 0, 0, "", ""
+-- nil differs from the "" of an empty log, so an empty log gets a version too. Version 0 means unreadable.
+local nextLog, nextHistory, lastLog, lastHistory = 0, 0, nil, nil
 local function validNumber(n, limit)
   return not secret(n) and type(n) == "number" and n >= 0 and n < limit and n == math.floor(n)
 end

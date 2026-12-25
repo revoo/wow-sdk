@@ -777,7 +777,7 @@ def test_lua_secret_values_zero_errors(lua) -> None:
     # Zero Lua errors
     lua.execute("SlashCmdList.STATEBRIDGESDK('')")
     lines = list(lua.globals().PRINTED_LINES.values())
-    assert any("StateBridgeSDK 0.4.0:" in line and "0 errors" in line for line in lines)
+    assert any("StateBridgeSDK 0.4.1:" in line and "0 errors" in line for line in lines)
 
 
 def test_lua_bonus_bar_offset_and_combat_events(lua) -> None:
@@ -1045,6 +1045,23 @@ def test_quest_pages_lifecycle(lua):
     lua.execute("C_QuestLog = nil")
     unknown = sample(165, "other")
     assert unknown.log is None and unknown.completed is None
+
+
+def test_a_log_that_was_empty_since_login_is_empty_not_unreadable(lua):
+    lua.execute("""
+        C_QuestLog = {
+          GetNumQuestLogEntries = function() return 0, 0 end,
+          GetAllCompletedQuestIDs = function() return {} end
+        }
+        T = 100
+        frame()
+    """)
+    state = read(*_lua_image(lua))
+    assert state is not None and state.quests is not None
+    assert state.quests.log == () and state.quests.completed == ()
+    lua.execute("C_QuestLog.GetNumQuestLogEntries = function() error('not loaded') end; T = 101; frame()")
+    broken = read(*_lua_image(lua))
+    assert broken is not None and broken.quests is not None and broken.quests.log is None
 
 
 def test_bad_quest_extension_never_invalidates_core(lua):
