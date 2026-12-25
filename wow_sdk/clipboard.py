@@ -1,4 +1,4 @@
-"""Temporary Windows clipboard text for a single paste. Never log either payload."""
+"""Overwrite the Windows clipboard for a party paste. Never log the payload."""
 
 from __future__ import annotations
 
@@ -25,44 +25,21 @@ def _open(hwnd: int) -> Iterator[None]:
         u.CloseClipboard()
 
 
-def _read() -> str | None:
-    u, k = c.windll.user32, c.windll.kernel32
-    fmt = 0
-    while fmt := u.EnumClipboardFormats(fmt):
-        if fmt not in (1, 7, TEXT, 16):  # ANSI, OEM, Unicode, locale
-            raise OSError("clipboard_not_plain_text")
-    if not u.CountClipboardFormats():
-        return None
-    u.GetClipboardData.restype = w.HANDLE
-    k.GlobalLock.restype = c.c_void_p
-    handle = u.GetClipboardData(TEXT)
-    ptr = k.GlobalLock(w.HANDLE(handle)) if handle else None
-    if not ptr:
-        raise OSError("clipboard_unreadable")
-    try:
-        k.GlobalSize.restype = c.c_size_t
-        size = k.GlobalSize(w.HANDLE(handle))
-        return c.wstring_at(ptr, size // c.sizeof(c.c_wchar)).split("\0", 1)[0]
-    finally:
-        k.GlobalUnlock(w.HANDLE(handle))
-
-
-def _write(text: str | None) -> None:
+def _write(text: str) -> None:
     u, k = c.windll.user32, c.windll.kernel32
     k.GlobalAlloc.restype = w.HANDLE
     k.GlobalLock.restype = c.c_void_p
     u.SetClipboardData.restype = w.HANDLE
     handle = None
     try:
-        if text is not None:
-            data = text.encode("utf-16-le", "surrogatepass") + b"\0\0"
-            handle = k.GlobalAlloc(2, c.c_size_t(len(data)))  # GMEM_MOVEABLE
-            ptr = k.GlobalLock(w.HANDLE(handle)) if handle else None
-            if not ptr:
-                raise OSError("clipboard_allocation_failed")
-            c.memmove(ptr, data, len(data))
-            k.GlobalUnlock(w.HANDLE(handle))
-        if not u.EmptyClipboard() or (handle and not u.SetClipboardData(TEXT, w.HANDLE(handle))):
+        data = text.encode("utf-16-le", "surrogatepass") + b"\0\0"
+        handle = k.GlobalAlloc(2, c.c_size_t(len(data)))  # GMEM_MOVEABLE
+        ptr = k.GlobalLock(w.HANDLE(handle)) if handle else None
+        if not ptr:
+            raise OSError("clipboard_allocation_failed")
+        c.memmove(ptr, data, len(data))
+        k.GlobalUnlock(w.HANDLE(handle))
+        if not u.EmptyClipboard() or not u.SetClipboardData(TEXT, w.HANDLE(handle)):
             raise OSError("clipboard_write_failed")
         handle = None  # Windows now owns the allocation.
     finally:
@@ -75,7 +52,7 @@ def _sequence() -> int:
 
 
 @contextmanager
-def temporary_text(text: str) -> Iterator[int]:
+def party_clipboard(text: str) -> Iterator[int]:
     u = c.windll.user32
     u.CreateWindowExW.restype = w.HWND
     hwnd = u.CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, w.HWND(-3), None, None, None)
@@ -83,19 +60,8 @@ def temporary_text(text: str) -> Iterator[int]:
         raise OSError("clipboard_owner_failed")
     try:
         with _open(hwnd):
-            previous = _read()
-            try:
-                _write(text)
-            except OSError:
-                if not u.CountClipboardFormats():
-                    _write(previous)
-                raise
+            _write(text)
             token = _sequence()
-        try:
-            yield token
-        finally:
-            with _open(hwnd):
-                if _sequence() == token:
-                    _write(previous)
+        yield token
     finally:
         u.DestroyWindow(w.HWND(hwnd))

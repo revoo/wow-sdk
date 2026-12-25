@@ -108,9 +108,8 @@ verify the actual text, recipient or party membership. True reports submit key
 delivery only. Check WoW before retrying. If interrupted, inspect any open
 draft and clear it manually. Ctrl+0 remains available.
 
-Use an empty or plain-text Windows clipboard. Images, rich text and other
-formats cause refusal. The SDK attempts to restore earlier text unless someone
-copied something new. Avoid copying during the call. Clipboard history or sync
+Live party sends overwrite the Windows clipboard, including images and rich text.
+The /p line remains there even if submission fails. Avoid copying during the call. Clipboard history or sync
 may retain the message. Diagnostics omit the text.
 
 ## Quest observations and QuestieDB

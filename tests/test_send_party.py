@@ -84,8 +84,8 @@ def test_interrupted(monkeypatch, fault):
     assert not keys.held and not bot.armed
 
 
-@pytest.mark.parametrize("changed", [True, False])
-def test_restore_clipboard(monkeypatch, changed):
+@pytest.mark.parametrize("abort", [True, False])
+def test_overwrite_clipboard_once(monkeypatch, abort):
     from types import SimpleNamespace
 
     class User:
@@ -98,14 +98,16 @@ def test_restore_clipboard(monkeypatch, changed):
     User.CreateWindowExW.restype = None
     monkeypatch.setattr(clip.c, "windll", SimpleNamespace(user32=User()), raising=False)
     writes = []
-    monkeypatch.setattr(clip, "_read", lambda: "original")
     monkeypatch.setattr(clip, "_write", writes.append)
-    monkeypatch.setattr(clip, "_sequence", lambda: number)
-    number = 17
-    with pytest.raises(RuntimeError), clip.temporary_text("/p hello"):
-        number += int(changed)
-        raise RuntimeError
-    assert writes == (["/p hello"] if changed else ["/p hello", "original"])
+    monkeypatch.setattr(clip, "_sequence", lambda: 17)
+    # The fake has no format enumeration or read API. Prior contents are irrelevant.
+    if abort:
+        with pytest.raises(RuntimeError), clip.party_clipboard("/p hello"):
+            raise RuntimeError
+    else:
+        with clip.party_clipboard("/p hello") as token:
+            assert token == 17
+    assert writes == ["/p hello"]
 
 
 def test_paste_requires_new_observation(monkeypatch):

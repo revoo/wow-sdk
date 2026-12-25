@@ -26,7 +26,7 @@ import numpy as np
 from .actuator import TAP_HOLD_S, FakeActuator, Hotkeys, KeyActuator, _LiveActuator
 from .capture import Frame, WindowCaptureSource, find_forever_window, find_window_by_title, is_foreground
 from .chatlink import PartyMessage
-from .clipboard import _sequence, temporary_text
+from .clipboard import _sequence, party_clipboard
 from .clock import Clock, ManualClock, SystemClock
 from .interlocks import Interlocks
 from .keys import VK, MoveKeys, parse_hotkey
@@ -1062,7 +1062,7 @@ class WowSDK:
         return sent
 
     def _party_clipboard(self, text: str) -> AbstractContextManager[int | None]:
-        return nullcontext(None) if self._fake is not None else temporary_text(text)
+        return nullcontext(None) if self._fake is not None else party_clipboard(text)
 
     def send_party(self, text: str) -> bool:
         """Type and submit one `/p <text>` chat line in WoW party chat.
@@ -1071,17 +1071,16 @@ class WowSDK:
         places `"/p " + text` on the Windows clipboard, presses **Enter** to open
         chat, **Ctrl+V** to paste, and **Enter** to submit — verifying that
         `state.chat_edit_open` transitions cleanly at each step (waiting up to
-        1.5 seconds per step), then restores your previous clipboard text.
+        1.5 seconds per step).
 
         **Safety requirements:**
         - Requires `live=True` (or `FakeActuator`), `bot.arm()`, focused WoW,
           closed chat, no keys currently held, and 4 events available in the
           20/second rate budget.
         - Keep your hands off the keyboard until `send_party()` returns.
-        - Your Windows clipboard must be empty or plain text — if you currently
-          have a screenshot or rich content copied, the call refuses with
-          `"clipboard_not_plain_text"` instead of overwriting it. (Offline
-          `FakeActuator` sessions never touch your real clipboard.)
+        - Live paste overwrites any clipboard contents, even if sending later fails.
+          Copying during the call can abort delivery. Offline sessions with a
+          FakeActuator leave the real clipboard untouched.
 
         Args:
             text: One printable plain-text line to send after `/p `. Must be
